@@ -1,0 +1,164 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import { Engine } from "./engine.js";
+
+const log = (msg: string) => process.stderr.write(`pinpoint: ${msg}\n`);
+
+export async function startServer(repoPath: string): Promise<void> {
+  const engine = Engine.open(repoPath);
+  const server = new McpServer({ name: "pinpoint", version: "0.1.0" });
+
+  const text = (fn: () => string) => {
+    try {
+      return { content: [{ type: "text" as const, text: fn() }] };
+    } catch (err) {
+      return {
+        content: [
+          { type: "text" as const, text: `error: ${err instanceof Error ? err.message : String(err)}` },
+        ],
+        isError: true,
+      };
+    }
+  };
+
+  server.registerTool(
+    "search_symbols",
+    {
+      description:
+        "Find function/class/type/component definitions by name or concept. Use this INSTEAD of Grep when looking for where something is defined — it returns only definitions (with file:line and signature), not every mention. Supports FTS syntax (AND, OR, prefix*) over names, signatures, docs, and file paths.",
+      inputSchema: {
+        query: z.string().describe("search terms, e.g. 'attendance record' or 'recalc*'"),
+        kind: z
+          .string()
+          .optional()
+          .describe("filter: function|class|interface|type|const|component|enum|route|service|event_action|prisma_model"),
+        file: z.string().optional().describe("filter by file path substring or glob"),
+        exported_only: z.boolean().optional(),
+        limit: z.number().optional().describe("default 20, max 100"),
+      },
+    },
+    async (args) => text(() => engine.searchSymbols(args))
+  );
+
+  server.registerTool(
+    "get_symbol",
+    {
+      description:
+        "Full card for one symbol: location, signature, doc, caller/callee counts, who calls it, and domain facts (events it emits, models it touches). Use INSTEAD of reading the file when you need to understand what a function is and how it's used.",
+      inputSchema: {
+        name: z.string().describe("symbol name or node id"),
+        file: z.string().optional().describe("disambiguate when the name exists in multiple files"),
+      },
+    },
+    async (args) => text(() => engine.getSymbol(args))
+  );
+
+  server.registerTool(
+    "who_calls",
+    {
+      description:
+        "Reverse call graph: everything that calls a symbol, with file:line. Use before changing a function's behavior or signature to see the blast radius. '~' prefix marks name-matched (lower confidence) edges.",
+      inputSchema: {
+        name: z.string(),
+        file: z.string().optional(),
+        depth: z.number().optional().describe("traversal depth, default 1, max 4"),
+        limit: z.number().optional(),
+      },
+    },
+    async (args) => text(() => engine.whoCalls(args))
+  );
+
+  server.registerTool(
+    "what_calls",
+    {
+      description:
+        "Forward call graph: what a symbol calls, with file:line. Use to understand a function's dependencies without reading its body.",
+      inputSchema: {
+        name: z.string(),
+        file: z.string().optional(),
+        depth: z.number().optional().describe("traversal depth, default 1, max 4"),
+        limit: z.number().optional(),
+      },
+    },
+    async (args) => text(() => engine.whatCalls(args))
+  );
+
+  server.registerTool(
+    "get_file_outline",
+    {
+      description:
+        "Skeleton of a file: every symbol (one line each, with signature) plus its imports — ~10x fewer tokens than reading the file. ALWAYS try this before Read when you only need to know what's in a file.",
+      inputSchema: { path: z.string().describe("repo-relative or absolute file path") },
+    },
+    async (args) => text(() => engine.fileOutline(args))
+  );
+
+  server.registerTool(
+    "get_dependencies",
+    {
+      description:
+        "Import graph for one file: what it imports (internal + external packages) and every file that imports it. Use to assess impact before moving/renaming a file.",
+      inputSchema: {
+        path: z.string(),
+        direction: z.enum(["in", "out", "both"]).optional(),
+      },
+    },
+    async (args) => text(() => engine.dependencies(args))
+  );
+
+  server.registerTool(
+    "get_domain_overview",
+    {
+      description:
+        "One-screen map of a domain/feature area: its routes (with required permissions), service functions, events emitted/handled, DB models touched, and validation schemas. Use FIRST when starting work in an unfamiliar area — replaces reading 5+ files.",
+      inputSchema: { domain: z.string().describe("domain name, e.g. 'attendance'") },
+    },
+    async (args) => text(() => engine.domainOverview(args))
+  );
+
+  server.registerTool(
+    "trace_event",
+    {
+      description:
+        "For an event action (e.g. 'excuse.approved'): where it's declared, every emitter, and every handler — with file:line. Use to follow side-effect chains across module boundaries.",
+      inputSchema: { action: z.string() },
+    },
+    async (args) => text(() => engine.traceEvent(args))
+  );
+
+  server.registerTool(
+    "check_boundaries",
+    {
+      description:
+        "Architecture check: evaluates the repo's configured boundary rules (e.g. 'services must not import other services') over the import graph, plus broken references in the index.",
+      inputSchema: {},
+    },
+    async () => text(() => engine.checkBoundaries())
+  );
+
+  server.registerTool(
+    "get_stats",
+    {
+      description:
+        "Index health: file/node/edge counts by kind, dangling edges, low-confidence call ratio, convention extractor match counts, last index time.",
+      inputSchema: {},
+    },
+    async () => text(() => engine.stats())
+  );
+
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  log(`serving ${engine.repoRoot}`);
+
+  // Warm the index after the handshake so the first tool call is fast,
+  // without blocking MCP initialization.
+  setTimeout(() => {
+    try {
+      const s = engine.refresh();
+      log(`index warm (+${s.added} ~${s.changed} -${s.deleted}) in ${s.ms.toFixed(0)}ms`);
+    } catch (err) {
+      log(`warm index failed: ${String(err)}`);
+    }
+  }, 50);
+}
