@@ -1,0 +1,90 @@
+# PinPoint
+
+A semantic knowledge-graph MCP server for any codebase. PinPoint indexes a repo into a queryable graph (SQLite + FTS5) so AI coding agents answer structural questions — *who calls this? what's in this file? what handles this event?* — in a few hundred tokens instead of reading raw files. Measured median token reduction on a real ~100K LOC Next.js app: **24x**.
+
+## How it works
+
+- **Generic core** (zero config): a TypeScript/JavaScript analyzer built on ts-morph loads the target repo's own `tsconfig.json` (path aliases like `@/*` resolve automatically) and extracts files, symbols (with compact signatures + first JSDoc line), import edges, and compiler-resolved call edges into a per-repo SQLite database at `~/.pinpoint/<hash>-<name>/index.db`.
+- **Convention layer** (optional): a `pinpoint.config.ts` in the target repo promotes its domain patterns — routes, services, event emits/handlers, DB-model usage, permission gates — to first-class graph nodes and edges, using a closed set of declarative extractors. See `examples/pinpoint.config.figurints.ts`.
+- **Always fresh**: every tool call runs a lazy incremental check (mtime/size fast path → content hash → reindex only changed files → repair cross-file edges). Zero-change check is ~20ms; editing a few files costs <500ms; no daemon, no manual reindexing.
+
+## Setup
+
+```sh
+npm install && npm run build
+```
+
+Attach to any repo by adding to that repo's `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "pinpoint": {
+      "command": "node",
+      "args": ["/Users/thalhat/PinPoint/dist/cli.js", "serve", "."]
+    }
+  }
+}
+```
+
+Optionally add to the repo's CLAUDE.md: *"Prefer the pinpoint MCP tools (search_symbols, get_file_outline, who_calls, get_domain_overview) over Read/Grep for code navigation."*
+
+## Tools
+
+| Tool | Answers |
+|---|---|
+| `search_symbols` | where is X defined? (FTS over names/signatures/docs/paths, kind/file filters) |
+| `get_symbol` | what is X? (signature, doc, callers, events emitted, models touched) |
+| `who_calls` / `what_calls` | call graph in/out, depth 1–4, `~` marks name-matched edges |
+| `get_file_outline` | file skeleton: one line per symbol + imports |
+| `get_dependencies` | imports in/out of a file, incl. external packages |
+| `get_domain_overview` | one-screen map of a feature area (routes, services, events, models)* |
+| `trace_event` | event action → declaration, every emitter, every handler* |
+| `check_boundaries` | architecture-rule violations over the import graph* |
+| `get_stats` | index health, extractor match counts |
+
+\* needs a `pinpoint.config.ts` in the target repo.
+
+## CLI
+
+```sh
+pinpoint index <repo> [--full]      # build / force-rebuild the index
+pinpoint query <repo> <tool> k=v…   # run any tool from the shell
+pinpoint stats <repo>
+pinpoint serve <repo>               # MCP server on stdio
+```
+
+`PINPOINT_HOME` moves the index store; `PINPOINT_CONFIG` points at a convention config outside the target repo.
+
+## Convention config
+
+```ts
+import { defineConfig } from "pinpoint/config";
+
+export default defineConfig({
+  nodes: [
+    { type: "file", glob: "app/api/**/route.ts", kind: "route", derive: (p, f) => /* name from path */ },
+    { type: "export-literal-union", glob: "lib/events/actions.ts", kind: "event_action", typeName: "EventMetadata" },
+    { type: "prisma-models", schema: "prisma/schema.prisma" },
+  ],
+  edges: [
+    { type: "call", callee: "emit", edgeKind: "emits", dst: { argIndex: 1, literal: true, toNodeKind: "event_action" } },
+    { type: "member-access", root: "ctx.db", edgeKind: "touches_model", toNodeKind: "prisma_model" },
+  ],
+  boundaries: [
+    { name: "services must not import other services", fromGlob: "lib/services/**", toGlob: "lib/services/**" },
+  ],
+});
+```
+
+Extractor kinds: `file`, `export-literal-union` (type-alias unions, interface keys, const object/array registries), `prisma-models`, `call`, `call-options-literal`, `member-access`, `identifier-ref`. Configs are loaded via jiti — no build step.
+
+## Development
+
+```sh
+npm test                    # fixture tests
+FIGURINTS=1 npm test        # + integration test against /Users/thalhat/figurints
+npx tsx scripts/measure-tokens.ts   # token-savings measurement
+```
+
+Architecture: `src/indexer` (scan/diff/incremental orchestration) → `src/analyzers/typescript` (ts-morph extraction) + `src/config` (convention extractors) → `src/graph` (SQLite store/queries) → `src/engine.ts` (tool implementations) → `src/server.ts` (MCP stdio) / `src/cli.ts`. Additional languages can be added by implementing the `Analyzer` interface in `src/types.ts`.
