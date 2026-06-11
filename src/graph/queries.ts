@@ -1,0 +1,255 @@
+import type { Db } from "./db.js";
+import { getMeta } from "./db.js";
+
+export interface NodeRow {
+  id: string;
+  kind: string;
+  name: string;
+  path: string;
+  container: string | null;
+  start_line: number | null;
+  end_line: number | null;
+  exported: number;
+  signature: string | null;
+  doc: string | null;
+  meta: string | null;
+}
+
+export interface EdgeRow {
+  src: string;
+  dst: string | null;
+  dst_key: string | null;
+  kind: string;
+  line: number | null;
+  confidence: string;
+  meta: string | null;
+}
+
+const NODE_SELECT = `SELECT n.id, n.kind, n.name, f.path AS path, n.container,
+  n.start_line, n.end_line, n.exported, n.signature, n.doc, n.meta
+  FROM nodes n JOIN files f ON n.file_id = f.id`;
+
+export class Queries {
+  constructor(readonly db: Db) {}
+
+  searchSymbols(opts: {
+    query: string;
+    kind?: string;
+    file?: string;
+    exportedOnly?: boolean;
+    limit: number;
+  }): { rows: NodeRow[]; total: number } {
+    const conditions: string[] = [];
+    const params: unknown[] = [opts.query];
+    let sql = `${NODE_SELECT} JOIN node_fts ft ON ft.node_id = n.id WHERE node_fts MATCH ?`;
+    if (opts.kind) {
+      conditions.push("n.kind = ?");
+      params.push(opts.kind);
+    }
+    if (opts.file) {
+      conditions.push("f.path GLOB ?");
+      params.push(opts.file.includes("*") ? opts.file : `*${opts.file}*`);
+    }
+    if (opts.exportedOnly) conditions.push("n.exported = 1");
+    if (conditions.length) sql += " AND " + conditions.join(" AND ");
+    const all = this.db.prepare(`${sql} ORDER BY rank`).all(...params) as NodeRow[];
+    return { rows: all.slice(0, opts.limit), total: all.length };
+  }
+
+  /** Exact-name lookup (fallback when FTS query syntax isn't wanted). */
+  findByName(name: string, file?: string): NodeRow[] {
+    let sql = `${NODE_SELECT} WHERE n.name = ? AND n.kind != 'file'`;
+    const params: unknown[] = [name];
+    if (file) {
+      sql += " AND f.path GLOB ?";
+      params.push(file.includes("*") ? file : `*${file}*`);
+    }
+    sql += " ORDER BY n.exported DESC LIMIT 20";
+    return this.db.prepare(sql).all(...params) as NodeRow[];
+  }
+
+  byId(id: string): NodeRow | undefined {
+    return this.db.prepare(`${NODE_SELECT} WHERE n.id = ?`).get(id) as NodeRow | undefined;
+  }
+
+  fileNodes(path: string): NodeRow[] {
+    return this.db
+      .prepare(`${NODE_SELECT} WHERE f.path = ? ORDER BY n.start_line`)
+      .all(path) as NodeRow[];
+  }
+
+  /** Edges out of a node (optionally by kind). */
+  edgesFrom(src: string, kind?: string): (EdgeRow & { dstNode?: NodeRow })[] {
+    const sql = kind
+      ? "SELECT * FROM edges WHERE src = ? AND kind = ?"
+      : "SELECT * FROM edges WHERE src = ?";
+    const rows = (kind
+      ? this.db.prepare(sql).all(src, kind)
+      : this.db.prepare(sql).all(src)) as EdgeRow[];
+    return this.attachDst(rows);
+  }
+
+  /** Edges into a node (optionally by kind). */
+  edgesTo(dst: string, kind?: string): (EdgeRow & { srcNode?: NodeRow })[] {
+    const sql = kind
+      ? "SELECT * FROM edges WHERE dst = ? AND kind = ?"
+      : "SELECT * FROM edges WHERE dst = ?";
+    const rows = (kind
+      ? this.db.prepare(sql).all(dst, kind)
+      : this.db.prepare(sql).all(dst)) as EdgeRow[];
+    return rows.map((r) => ({ ...r, srcNode: this.byId(r.src) }));
+  }
+
+  private attachDst(rows: EdgeRow[]): (EdgeRow & { dstNode?: NodeRow })[] {
+    return rows.map((r) => ({ ...r, dstNode: r.dst ? this.byId(r.dst) : undefined }));
+  }
+
+  counts(nodeId: string): { callers: number; callees: number; refs: number } {
+    const callers = (
+      this.db
+        .prepare("SELECT COUNT(*) c FROM edges WHERE dst = ? AND kind = 'calls'")
+        .get(nodeId) as { c: number }
+    ).c;
+    const callees = (
+      this.db
+        .prepare("SELECT COUNT(*) c FROM edges WHERE src = ? AND kind = 'calls'")
+        .get(nodeId) as { c: number }
+    ).c;
+    const refs = (
+      this.db.prepare("SELECT COUNT(*) c FROM edges WHERE dst = ?").get(nodeId) as { c: number }
+    ).c;
+    return { callers, callees, refs };
+  }
+
+  /** BFS over call edges. direction 'in' = callers, 'out' = callees. */
+  callGraph(
+    rootId: string,
+    direction: "in" | "out",
+    depth: number,
+    limit: number
+  ): { node: NodeRow; viaLine: number | null; depth: number; confidence: string }[] {
+    const results: { node: NodeRow; viaLine: number | null; depth: number; confidence: string }[] =
+      [];
+    const visited = new Set<string>([rootId]);
+    let frontier = [rootId];
+    for (let d = 1; d <= depth && frontier.length > 0 && results.length < limit; d++) {
+      const next: string[] = [];
+      for (const id of frontier) {
+        const edges =
+          direction === "in" ? this.edgesTo(id, "calls") : this.edgesFrom(id, "calls");
+        for (const e of edges) {
+          const other = direction === "in" ? e.src : e.dst;
+          if (!other || visited.has(other)) continue;
+          visited.add(other);
+          const node = this.byId(other);
+          if (!node) continue;
+          results.push({ node, viaLine: e.line, depth: d, confidence: e.confidence });
+          next.push(other);
+          if (results.length >= limit) break;
+        }
+        if (results.length >= limit) break;
+      }
+      frontier = next;
+    }
+    return results;
+  }
+
+  /** Import edges for a file (in/out). */
+  fileDependencies(path: string): {
+    out: (EdgeRow & { dstNode?: NodeRow })[];
+    inn: (EdgeRow & { srcNode?: NodeRow })[];
+  } {
+    const fileNode = this.db
+      .prepare(
+        `SELECT n.id FROM nodes n JOIN files f ON n.file_id=f.id WHERE n.kind='file' AND f.path=?`
+      )
+      .get(path) as { id: string } | undefined;
+    if (!fileNode) return { out: [], inn: [] };
+    const out = this.attachDst(
+      this.db
+        .prepare("SELECT * FROM edges WHERE src=? AND kind IN ('imports','exports_from')")
+        .all(fileNode.id) as EdgeRow[]
+    );
+    const inn = (
+      this.db
+        .prepare("SELECT * FROM edges WHERE dst=? AND kind IN ('imports','exports_from')")
+        .all(fileNode.id) as EdgeRow[]
+    ).map((r) => ({ ...r, srcNode: this.byId(r.src) }));
+    return { out, inn };
+  }
+
+  /** All resolved import/re-export edges as (srcPath, dstPath, line) triples. */
+  importPairs(): { srcPath: string; dstPath: string; line: number | null }[] {
+    return this.db
+      .prepare(
+        `SELECT sf.path AS srcPath, df.path AS dstPath, e.line AS line
+         FROM edges e
+         JOIN files sf ON e.src_file_id = sf.id
+         JOIN nodes dn ON e.dst = dn.id
+         JOIN files df ON dn.file_id = df.id
+         WHERE e.kind IN ('imports', 'exports_from')`
+      )
+      .all() as { srcPath: string; dstPath: string; line: number | null }[];
+  }
+
+  /** Edges of given kinds originating from files whose path contains `pathPart`. */
+  edgesFromFilesLike(
+    pathPart: string,
+    kinds: string[]
+  ): (EdgeRow & { srcPath: string; srcNode?: NodeRow; dstNode?: NodeRow })[] {
+    const placeholders = kinds.map(() => "?").join(",");
+    const rows = this.db
+      .prepare(
+        `SELECT e.*, f.path AS srcPath FROM edges e JOIN files f ON e.src_file_id = f.id
+         WHERE f.path LIKE ? AND e.kind IN (${placeholders})`
+      )
+      .all(`%${pathPart}%`, ...kinds) as (EdgeRow & { srcPath: string })[];
+    return rows.map((r) => ({
+      ...r,
+      srcNode: this.byId(r.src),
+      dstNode: r.dst ? this.byId(r.dst) : undefined,
+    }));
+  }
+
+  /** Top dangling dst_keys (broken refs), most frequent first. */
+  danglingKeys(limit: number): { key: string; c: number }[] {
+    return this.db
+      .prepare(
+        `SELECT dst_key AS key, COUNT(*) AS c FROM edges
+         WHERE dst IS NULL AND dst_key IS NOT NULL AND dst_key NOT LIKE 'pkg:%'
+         GROUP BY dst_key ORDER BY c DESC LIMIT ?`
+      )
+      .all(limit) as { key: string; c: number }[];
+  }
+
+  nodesByKind(kind: string, limit = 1000): NodeRow[] {
+    return this.db
+      .prepare(`${NODE_SELECT} WHERE n.kind = ? ORDER BY n.name LIMIT ?`)
+      .all(kind, limit) as NodeRow[];
+  }
+
+  stats(): Record<string, unknown> {
+    const one = (sql: string) => (this.db.prepare(sql).get() as { c: number }).c;
+    const nodeKinds = this.db
+      .prepare("SELECT kind, COUNT(*) c FROM nodes GROUP BY kind ORDER BY c DESC")
+      .all() as { kind: string; c: number }[];
+    const edgeKinds = this.db
+      .prepare("SELECT kind, COUNT(*) c FROM edges GROUP BY kind ORDER BY c DESC")
+      .all() as { kind: string; c: number }[];
+    const lastIndex = getMeta(this.db, "last_index");
+    return {
+      files: one("SELECT COUNT(*) c FROM files"),
+      nodes: one("SELECT COUNT(*) c FROM nodes"),
+      edges: one("SELECT COUNT(*) c FROM edges"),
+      danglingEdges: one(
+        "SELECT COUNT(*) c FROM edges WHERE dst IS NULL AND dst_key IS NOT NULL AND dst_key NOT LIKE 'pkg:%'"
+      ),
+      lowConfidenceCalls: one(
+        "SELECT COUNT(*) c FROM edges WHERE kind='calls' AND confidence='name'"
+      ),
+      nodeKinds: Object.fromEntries(nodeKinds.map((r) => [r.kind, r.c])),
+      edgeKinds: Object.fromEntries(edgeKinds.map((r) => [r.kind, r.c])),
+      lastIndex: lastIndex ? new Date(Number(lastIndex)).toISOString() : "never",
+    };
+  }
+}

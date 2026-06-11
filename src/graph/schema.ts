@@ -1,0 +1,59 @@
+export const SCHEMA_VERSION = "1";
+
+export const DDL = `
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS files (
+  id         INTEGER PRIMARY KEY,
+  path       TEXT NOT NULL UNIQUE,
+  hash       TEXT NOT NULL,
+  mtime_ms   INTEGER NOT NULL,
+  size       INTEGER NOT NULL,
+  indexed_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS nodes (
+  id         TEXT PRIMARY KEY,
+  kind       TEXT NOT NULL,
+  name       TEXT NOT NULL,
+  file_id    INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  container  TEXT,
+  start_line INTEGER,
+  end_line   INTEGER,
+  exported   INTEGER NOT NULL DEFAULT 0,
+  signature  TEXT,
+  doc        TEXT,
+  meta       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_nodes_file ON nodes(file_id);
+CREATE INDEX IF NOT EXISTS idx_nodes_kind_name ON nodes(kind, name);
+CREATE INDEX IF NOT EXISTS idx_nodes_name ON nodes(name);
+
+CREATE TABLE IF NOT EXISTS edges (
+  id          INTEGER PRIMARY KEY,
+  src         TEXT NOT NULL,
+  dst         TEXT,
+  dst_key     TEXT,
+  kind        TEXT NOT NULL,
+  src_file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  line        INTEGER,
+  confidence  TEXT NOT NULL DEFAULT 'high',
+  meta        TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_edges_src ON edges(src, kind);
+CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst, kind);
+CREATE INDEX IF NOT EXISTS idx_edges_dstkey ON edges(dst_key);
+CREATE INDEX IF NOT EXISTS idx_edges_file ON edges(src_file_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS node_fts USING fts5(
+  node_id UNINDEXED,
+  name,
+  signature,
+  doc,
+  path,
+  tokenize = "unicode61 tokenchars '_$'"
+);
+`;
