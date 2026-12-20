@@ -1,7 +1,8 @@
 /**
  * Bump when the table layout OR what the analyzers extract changes: a
  * mismatch wipes the index, so unchanged files are re-analyzed too.
- * 2: repo-only module resolution, nested tsconfig projects.
+ * 2: repo-only module resolution, nested tsconfig projects,
+ *    renders/instantiates/references edges.
  */
 export const SCHEMA_VERSION = "2";
 
