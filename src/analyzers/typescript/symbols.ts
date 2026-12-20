@@ -17,6 +17,12 @@ export interface SymbolExtraction {
   nodes: NodeRec[];
   /** Function-like declaration node → its graph node id (used to attribute call edges). */
   fnIds: Map<Node, string>;
+  /**
+   * Every extracted declaration (functions, classes, methods, interfaces, types,
+   * enums, top-level variables, plus function-valued initializers) → node id.
+   * Used to attribute references to the declaration they appear in.
+   */
+  declIds: Map<Node, string>;
 }
 
 function fnSignature(fn: Node): string {
@@ -73,6 +79,7 @@ function isComponentName(name: string): boolean {
 export function extractSymbols(sf: SourceFile, relPath: string): SymbolExtraction {
   const nodes: NodeRec[] = [];
   const fnIds = new Map<Node, string>();
+  const declIds = new Map<Node, string>();
   const isTsx = relPath.endsWith(".tsx") || relPath.endsWith(".jsx");
 
   nodes.push({ id: fileNodeId(relPath), kind: "file", name: relPath, filePath: relPath });
@@ -96,6 +103,7 @@ export function extractSymbols(sf: SourceFile, relPath: string): SymbolExtractio
       signature: opts.signature,
       doc: opts.doc,
     });
+    declIds.set(decl, id);
     return id;
   };
 
@@ -169,6 +177,7 @@ export function extractSymbols(sf: SourceFile, relPath: string): SymbolExtractio
         const kind = isTsx && isComponentName(name) && hasJsx(init) ? "component" : "function";
         const id = push(kind, name, decl, { exported, signature: fnSignature(init), doc });
         fnIds.set(init, id);
+        declIds.set(init, id);
       } else {
         const typeText = decl.getTypeNode()?.getText();
         const initText = init ? cleanTypeText(`= ${init.getText()}`, 60) : undefined;
@@ -181,7 +190,7 @@ export function extractSymbols(sf: SourceFile, relPath: string): SymbolExtractio
     }
   }
 
-  return { nodes, fnIds };
+  return { nodes, fnIds, declIds };
 }
 
 function classSignature(cls: ClassDeclaration): string | undefined {

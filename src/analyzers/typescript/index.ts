@@ -6,6 +6,7 @@ import type { Analyzer, FileAnalysis } from "../../types.js";
 import { extractCalls } from "./calls.js";
 import { fileNodeId } from "./ids.js";
 import { extractImports } from "./imports.js";
+import { SymbolResolver } from "./resolve.js";
 import { extractSymbols } from "./symbols.js";
 import { DEFAULT_IGNORES } from "../../indexer/scan.js";
 
@@ -215,10 +216,11 @@ export class TypeScriptAnalyzer implements Analyzer {
       return { nodes: [{ id: fileNodeId(rel), kind: "file", name: rel, filePath: rel }], edges: [] };
     }
     const fid = fileNodeId(rel);
-    const { nodes, fnIds } = extractSymbols(sf, rel);
+    const { nodes, fnIds, declIds } = extractSymbols(sf, rel);
+    const resolver = new SymbolResolver(this.repoRoot, rel, declIds);
     const edges = [
       ...extractImports(sf, rel, this.repoRoot, fid),
-      ...extractCalls(sf, rel, this.repoRoot, fnIds, fid),
+      ...extractCalls(sf, rel, fnIds, fid, resolver),
     ];
     return { nodes, edges };
   }

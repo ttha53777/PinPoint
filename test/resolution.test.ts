@@ -35,4 +35,9 @@ describe("module resolution", () => {
   it("resolves calls from a nested project into the root project", () => {
     expect(engine.whoCalls({ name: "add" })).toContain("component Screen");
   });
+
+  it("does not guess targets for method calls on third-party objects", () => {
+    // browser.close() on an untyped playwright object must not link to src/session.ts#close.
+    expect(engine.whoCalls({ name: "close" })).toBe("callers of close: none");
+  });
 });
