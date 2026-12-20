@@ -1,4 +1,9 @@
-export const SCHEMA_VERSION = "1";
+/**
+ * Bump when the table layout OR what the analyzers extract changes: a
+ * mismatch wipes the index, so unchanged files are re-analyzed too.
+ * 2: repo-only module resolution.
+ */
+export const SCHEMA_VERSION = "2";
 
 export const DDL = `
 CREATE TABLE IF NOT EXISTS meta (

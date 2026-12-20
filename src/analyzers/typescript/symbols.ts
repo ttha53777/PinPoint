@@ -35,6 +35,10 @@ function fnSignature(fn: Node): string {
     } catch {
       ret = undefined;
     }
+    // Third-party typings aren't loaded, so inference through them (JSX,
+    // framework return types) degrades to `any`: say nothing rather than
+    // something wrong.
+    if (ret === "any") ret = undefined;
   }
   return cleanTypeText(`(${params})${ret ? ` => ${ret}` : ""}`, 160);
 }
