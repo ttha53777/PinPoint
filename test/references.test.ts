@@ -56,3 +56,49 @@ describe("usage edges", () => {
     expect(usesOf("double", "references")).toEqual(["src/Page.tsx:13 Page"]);
   });
 });
+
+describe("tools over usage edges", () => {
+  it("who_calls includes components that render a component as JSX", () => {
+    const out = engine.whoCalls({ name: "Button" });
+    expect(out).toContain("src/Page.tsx");
+    expect(out).toContain("component Page");
+    expect(out).toContain("[renders]");
+  });
+
+  it("resolves default-exported components by their declared name", () => {
+    const out = engine.findReferences({ name: "Card" });
+    expect(out).toContain("renders (1):");
+    expect(out).toContain("src/Page.tsx:16 in Page");
+  });
+
+  it("who_calls includes `new` constructions", () => {
+    const out = engine.whoCalls({ name: "Greeter" });
+    expect(out).toContain("function run");
+    expect(out).toContain("[instantiates]");
+  });
+
+  it("find_references lists type references, attributed to the enclosing declaration", () => {
+    const out = engine.findReferences({ name: "Action" });
+    expect(out).toContain("references (3):");
+    expect(out).toContain("src/events.ts:3 in emit");
+    expect(out).toContain("src/Page.tsx:8 in PageProps");
+    expect(out).toContain("imported by (1): src/Page.tsx");
+  });
+
+  it("find_references lists functions passed as values (callbacks, props)", () => {
+    expect(engine.findReferences({ name: "handleClick" })).toContain("src/Page.tsx:17 in Page");
+    expect(engine.findReferences({ name: "double" })).toContain("src/Page.tsx:13 in Page");
+  });
+
+  it("dedupes repeat uses from one place to one edge", () => {
+    // Page renders <Button> twice; one edge, at the first line.
+    const out = engine.findReferences({ name: "Button" });
+    expect(out).toContain("renders (1):");
+    expect(out).toContain("src/Page.tsx:17 in Page");
+  });
+
+  it("get_symbol counts renders as callers and reports references", () => {
+    expect(engine.getSymbol({ name: "Button" })).toContain("rendered by: src/Page.tsx");
+    expect(engine.getSymbol({ name: "Greeter" })).toMatch(/callers: 1 {3}callees: 0 {3}references: 1/);
+  });
+});

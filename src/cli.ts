@@ -17,6 +17,8 @@ const TOOLS: Record<string, (e: Engine, args: Record<string, string>) => string>
     e.whoCalls({ name: req(a, "name"), file: a.file, depth: num(a.depth), limit: num(a.limit) }),
   what_calls: (e, a) =>
     e.whatCalls({ name: req(a, "name"), file: a.file, depth: num(a.depth), limit: num(a.limit) }),
+  find_references: (e, a) =>
+    e.findReferences({ name: req(a, "name"), file: a.file, limit: num(a.limit) }),
   get_file_outline: (e, a) => e.fileOutline({ path: req(a, "path") }),
   get_dependencies: (e, a) =>
     e.dependencies({

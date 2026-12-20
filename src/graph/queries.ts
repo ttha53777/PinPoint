@@ -25,6 +25,16 @@ export interface EdgeRow {
   meta: string | null;
 }
 
+/**
+ * Edge kinds that mean "src invokes dst": the call graph that who_calls and
+ * what_calls walk. JSX rendering and `new` are calls in every way that
+ * matters for blast radius.
+ */
+export const CALL_KINDS = ["calls", "renders", "instantiates"] as const;
+
+/** Every edge kind that means "src uses dst" (find_references). */
+export const USAGE_KINDS = [...CALL_KINDS, "references"] as const;
+
 const NODE_SELECT = `SELECT n.id, n.kind, n.name, f.path AS path, n.container,
   n.start_line, n.end_line, n.exported, n.signature, n.doc, n.meta
   FROM nodes n JOIN files f ON n.file_id = f.id`;
@@ -105,45 +115,84 @@ export class Queries {
   }
 
   counts(nodeId: string): { callers: number; callees: number; refs: number } {
-    const callers = (
-      this.db
-        .prepare("SELECT COUNT(*) c FROM edges WHERE dst = ? AND kind = 'calls'")
-        .get(nodeId) as { c: number }
-    ).c;
-    const callees = (
-      this.db
-        .prepare("SELECT COUNT(*) c FROM edges WHERE src = ? AND kind = 'calls'")
-        .get(nodeId) as { c: number }
-    ).c;
-    const refs = (
-      this.db.prepare("SELECT COUNT(*) c FROM edges WHERE dst = ?").get(nodeId) as { c: number }
-    ).c;
-    return { callers, callees, refs };
+    const kinds = CALL_KINDS.map(() => "?").join(",");
+    const count = (sql: string, ...params: unknown[]) =>
+      (this.db.prepare(sql).get(...params) as { c: number }).c;
+    return {
+      callers: count(`SELECT COUNT(*) c FROM edges WHERE dst = ? AND kind IN (${kinds})`, nodeId, ...CALL_KINDS),
+      callees: count(`SELECT COUNT(*) c FROM edges WHERE src = ? AND kind IN (${kinds})`, nodeId, ...CALL_KINDS),
+      refs: count("SELECT COUNT(*) c FROM edges WHERE dst = ? AND kind = 'references'", nodeId),
+    };
   }
 
-  /** BFS over call edges. direction 'in' = callers, 'out' = callees. */
+  /** Edges of the given kinds into a node, with their source node. */
+  edgesToKinds(dst: string, kinds: readonly string[]): (EdgeRow & { srcNode?: NodeRow })[] {
+    const placeholders = kinds.map(() => "?").join(",");
+    const rows = this.db
+      .prepare(`SELECT * FROM edges WHERE dst = ? AND kind IN (${placeholders}) ORDER BY kind, line`)
+      .all(dst, ...kinds) as EdgeRow[];
+    return rows.map((r) => ({ ...r, srcNode: this.byId(r.src) }));
+  }
+
+  /** Edges of the given kinds out of a node, with their target node. */
+  edgesFromKinds(src: string, kinds: readonly string[]): (EdgeRow & { dstNode?: NodeRow })[] {
+    const placeholders = kinds.map(() => "?").join(",");
+    const rows = this.db
+      .prepare(`SELECT * FROM edges WHERE src = ? AND kind IN (${placeholders}) ORDER BY kind, line`)
+      .all(src, ...kinds) as EdgeRow[];
+    return this.attachDst(rows);
+  }
+
+  /** Files that import `name` from the file at `path` (by import-clause name). */
+  importersOf(path: string, name: string): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT sf.path AS path, e.meta AS meta FROM edges e
+         JOIN nodes fn ON e.dst = fn.id AND fn.kind = 'file'
+         JOIN files df ON fn.file_id = df.id
+         JOIN files sf ON e.src_file_id = sf.id
+         WHERE df.path = ? AND e.kind IN ('imports', 'exports_from')`
+      )
+      .all(path) as { path: string; meta: string | null }[];
+    return rows
+      .filter((r) => {
+        const names = r.meta ? ((JSON.parse(r.meta) as { names?: string[] }).names ?? []) : [];
+        return names.includes(name);
+      })
+      .map((r) => r.path);
+  }
+
+  /**
+   * BFS over call-like edges (calls, renders, instantiates).
+   * direction 'in' = callers, 'out' = callees.
+   */
   callGraph(
     rootId: string,
     direction: "in" | "out",
     depth: number,
     limit: number
-  ): { node: NodeRow; viaLine: number | null; depth: number; confidence: string }[] {
-    const results: { node: NodeRow; viaLine: number | null; depth: number; confidence: string }[] =
-      [];
+  ): { node: NodeRow; viaLine: number | null; depth: number; confidence: string; kind: string }[] {
+    const results: {
+      node: NodeRow;
+      viaLine: number | null;
+      depth: number;
+      confidence: string;
+      kind: string;
+    }[] = [];
     const visited = new Set<string>([rootId]);
     let frontier = [rootId];
     for (let d = 1; d <= depth && frontier.length > 0 && results.length < limit; d++) {
       const next: string[] = [];
       for (const id of frontier) {
         const edges =
-          direction === "in" ? this.edgesTo(id, "calls") : this.edgesFrom(id, "calls");
+          direction === "in" ? this.edgesToKinds(id, CALL_KINDS) : this.edgesFromKinds(id, CALL_KINDS);
         for (const e of edges) {
           const other = direction === "in" ? e.src : e.dst;
           if (!other || visited.has(other)) continue;
           visited.add(other);
           const node = this.byId(other);
           if (!node) continue;
-          results.push({ node, viaLine: e.line, depth: d, confidence: e.confidence });
+          results.push({ node, viaLine: e.line, depth: d, confidence: e.confidence, kind: e.kind });
           next.push(other);
           if (results.length >= limit) break;
         }

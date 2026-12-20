@@ -2,7 +2,7 @@ import path from "node:path";
 import { minimatch } from "minimatch";
 import { TypeScriptAnalyzer } from "./analyzers/typescript/index.js";
 import { getMeta, indexDbPath, openDb, setMeta, wipe, type Db } from "./graph/db.js";
-import { Queries, type NodeRow } from "./graph/queries.js";
+import { CALL_KINDS, Queries, USAGE_KINDS, type NodeRow } from "./graph/queries.js";
 import { Store } from "./graph/store.js";
 import { Indexer, type RefreshSummary } from "./indexer/incremental.js";
 import { metaOf, nodeLine, truncate } from "./mcp/format.js";
@@ -123,24 +123,27 @@ export class Engine {
       ].join("\n");
     }
     const n = matches[0]!;
-    const { callers, callees } = this.queries.counts(n.id);
+    const { callers, callees, refs } = this.queries.counts(n.id);
     const lines = [nodeLine(n)];
     if (n.doc) lines.push(`  doc: ${n.doc}`);
     const meta = metaOf(n);
     for (const [k, v] of Object.entries(meta)) lines.push(`  ${k}: ${JSON.stringify(v)}`);
-    lines.push(`  callers: ${callers}   callees: ${callees}`);
+    lines.push(`  callers: ${callers}   callees: ${callees}   references: ${refs}`);
     // Convention edges out of this symbol (emits, touches_model, …)
     const convEdges = this.queries
       .edgesFrom(n.id)
-      .filter((e) => !["calls", "imports", "exports_from"].includes(e.kind));
+      .filter((e) => ![...USAGE_KINDS, "imports", "exports_from"].includes(e.kind));
     for (const e of convEdges.slice(0, 15)) {
       const target = e.dstNode?.name ?? e.dst_key ?? "?";
       lines.push(`  ${e.kind}: ${target}${e.line ? ` (line ${e.line})` : ""}`);
     }
-    const callerEdges = this.queries.edgesTo(n.id, "calls").slice(0, 8);
+    const callerEdges = this.queries.edgesToKinds(n.id, CALL_KINDS).slice(0, 8);
     for (const e of callerEdges) {
       if (!e.srcNode) continue;
-      lines.push(`  called by: ${nodeLine(e.srcNode)}`);
+      lines.push(`  ${USED_BY[e.kind] ?? "used by"}: ${nodeLine(e.srcNode)}`);
+    }
+    if (callers > callerEdges.length || refs > 0) {
+      lines.push(`  (find_references for all ${callers + refs} uses)`);
     }
     return lines.join("\n");
   }
@@ -167,7 +170,8 @@ export class Engine {
     const lines = [`${label} ${n.name} (depth ${depth}):`];
     for (const r of shown) {
       const conf = r.confidence === "name" ? "~" : "";
-      lines.push(`${"  ".repeat(r.depth)}${conf}${nodeLine(r.node)}`);
+      const via = r.kind === "calls" ? "" : ` [${r.kind}]`;
+      lines.push(`${"  ".repeat(r.depth)}${conf}${nodeLine(r.node)}${via}`);
     }
     if (footer) lines.push(footer);
     return lines.join("\n");
@@ -179,6 +183,55 @@ export class Engine {
 
   whatCalls(args: { name: string; file?: string; depth?: number; limit?: number }): string {
     return this.callTraversal(args, "out");
+  }
+
+  /**
+   * Every use of a symbol, grouped by how it's used: calls, JSX renders,
+   * `new`, and plain references (types, values passed around), plus the
+   * files that import it by name.
+   */
+  findReferences(args: { name: string; file?: string; limit?: number }): string {
+    this.refresh();
+    const matches = this.resolveSymbol(args.name, args.file);
+    if (matches.length === 0) return `symbol not found: ${args.name}`;
+    if (matches.length > 1) {
+      return [
+        `${matches.length} matches for "${args.name}" — pass file to disambiguate:`,
+        ...matches.map(nodeLine),
+      ].join("\n");
+    }
+    const n = matches[0]!;
+    const limit = clamp(args.limit, 50, 300);
+    const edges = this.queries.edgesToKinds(n.id, USAGE_KINDS);
+    const importers = this.queries.importersOf(n.path, n.name);
+    const lines = [`references to ${nodeLine(n)}`];
+    if (edges.length === 0) {
+      lines.push(importers.length ? "  no uses found beyond imports" : "  no uses found");
+    }
+    let shown = 0;
+    for (const kind of USAGE_KINDS) {
+      const ofKind = edges.filter((e) => e.kind === kind);
+      if (ofKind.length === 0) continue;
+      lines.push(`  ${kind} (${ofKind.length}):`);
+      for (const e of ofKind) {
+        if (shown >= limit) break;
+        shown++;
+        const conf = e.confidence === "name" ? "~" : "";
+        const where = e.srcNode ? `${e.srcNode.path}:${e.line ?? "?"}` : "?";
+        const who = !e.srcNode
+          ? ""
+          : e.srcNode.kind === "file"
+            ? " (top level)"
+            : ` in ${e.srcNode.container ? `${e.srcNode.container}.` : ""}${e.srcNode.name}`;
+        lines.push(`    ${conf}${where}${who}`);
+      }
+    }
+    if (edges.length > shown) lines.push(`  … +${edges.length - shown} more (raise limit)`);
+    if (importers.length) {
+      const { shown: imp, footer } = truncate(importers, 30);
+      lines.push(`  imported by (${importers.length}): ${imp.join(" ")}${footer ? ` ${footer}` : ""}`);
+    }
+    return lines.join("\n");
   }
 
   fileOutline(args: { path: string }): string {
@@ -415,6 +468,12 @@ export class Engine {
     return lines.join("\n");
   }
 }
+
+const USED_BY: Record<string, string> = {
+  calls: "called by",
+  renders: "rendered by",
+  instantiates: "constructed by",
+};
 
 function clamp(v: number | undefined, def: number, max: number): number {
   if (v === undefined || Number.isNaN(v)) return def;

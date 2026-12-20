@@ -58,7 +58,7 @@ export async function startServer(repoPath: string): Promise<void> {
     "who_calls",
     {
       description:
-        "Reverse call graph: everything that calls a symbol, with file:line. Use before changing a function's behavior or signature to see the blast radius. '~' prefix marks name-matched (lower confidence) edges.",
+        "Reverse call graph: everything that calls a symbol — including components that render it as JSX ([renders]) and code that constructs it with new ([instantiates]) — with file:line. Use before changing a function's behavior or signature to see the blast radius. '~' prefix marks name-matched (lower confidence) edges. For type/value references too, use find_references.",
       inputSchema: {
         name: z.string(),
         file: z.string().optional(),
@@ -67,6 +67,20 @@ export async function startServer(repoPath: string): Promise<void> {
       },
     },
     async (args) => text(() => engine.whoCalls(args))
+  );
+
+  server.registerTool(
+    "find_references",
+    {
+      description:
+        "Every use of a symbol, grouped by kind: calls, JSX renders, `new`, and references (type annotations, extends, values passed as callbacks like onClick={save}), each with file:line and the enclosing function, plus files that import it. Use INSTEAD of Grep to find usages of a function, component, class, type, or const before renaming, changing, or deleting it.",
+      inputSchema: {
+        name: z.string().describe("symbol name or node id"),
+        file: z.string().optional().describe("disambiguate when the name exists in multiple files"),
+        limit: z.number().optional().describe("default 50, max 300"),
+      },
+    },
+    async (args) => text(() => engine.findReferences(args))
   );
 
   server.registerTool(

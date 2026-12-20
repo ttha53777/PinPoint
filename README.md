@@ -29,7 +29,7 @@ Attach to any repo by adding to that repo's `.mcp.json`:
 }
 ```
 
-Optionally add to the repo's CLAUDE.md: *"Prefer the pinpoint MCP tools (search_symbols, get_file_outline, who_calls, get_domain_overview) over Read/Grep for code navigation."*
+Optionally add to the repo's CLAUDE.md: *"Prefer the pinpoint MCP tools (search_symbols, get_file_outline, who_calls, find_references, get_domain_overview) over Read/Grep for code navigation."*
 
 ## Tools
 
@@ -37,7 +37,8 @@ Optionally add to the repo's CLAUDE.md: *"Prefer the pinpoint MCP tools (search_
 |---|---|
 | `search_symbols` | where is X defined? (FTS over names/signatures/docs/paths, kind/file filters) |
 | `get_symbol` | what is X? (signature, doc, callers, events emitted, models touched) |
-| `who_calls` / `what_calls` | call graph in/out, depth 1–4, `~` marks name-matched edges |
+| `who_calls` / `what_calls` | call graph in/out (calls, JSX renders, `new`), depth 1–4, `~` marks name-matched edges |
+| `find_references` | every use of a symbol, grouped by calls / renders / instantiates / references, plus importing files |
 | `get_file_outline` | file skeleton: one line per symbol + imports |
 | `get_dependencies` | imports in/out of a file, incl. external packages |
 | `get_domain_overview` | one-screen map of a feature area (routes, services, events, models)* |
