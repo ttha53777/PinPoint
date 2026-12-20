@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import fg from "fast-glob";
 import path from "node:path";
 import { Project, ScriptTarget, ts, type ResolutionHostFactory } from "ts-morph";
 import type { Analyzer, FileAnalysis } from "../../types.js";
@@ -6,6 +7,7 @@ import { extractCalls } from "./calls.js";
 import { fileNodeId } from "./ids.js";
 import { extractImports } from "./imports.js";
 import { extractSymbols } from "./symbols.js";
+import { DEFAULT_IGNORES } from "../../indexer/scan.js";
 
 const EXT = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 
@@ -61,33 +63,81 @@ const repoOnlyResolution: ResolutionHostFactory = (host, getCompilerOptions) => 
   };
 };
 
+function makeProject(tsconfig: string | undefined, addFilesFromTsConfig: boolean): Project {
+  if (tsconfig) {
+    try {
+      return tsconfigProject(tsconfig, addFilesFromTsConfig);
+    } catch (err) {
+      // e.g. `extends: "expo/tsconfig.base"` before npm install. Index with
+      // defaults rather than fail the whole refresh.
+      process.stderr.write(
+        `pinpoint: can't load ${tsconfig} (${err instanceof Error ? err.message : String(err)}); using default compiler options\n`
+      );
+    }
+  }
+  return new Project({
+    compilerOptions: {
+      allowJs: true,
+      jsx: ts.JsxEmit.Preserve,
+      target: ScriptTarget.ES2022,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      strict: false,
+      types: [],
+    },
+    resolutionHost: repoOnlyResolution,
+  });
+}
+
+function tsconfigProject(tsconfig: string, addFilesFromTsConfig: boolean): Project {
+  return new Project({
+    tsConfigFilePath: tsconfig,
+    skipAddingFilesFromTsConfig: !addFilesFromTsConfig,
+    resolutionHost: repoOnlyResolution,
+    // allowJs: .js/.mjs files are indexed whatever the tsconfig says, and the
+    // checker only binds them when JS is allowed.
+    compilerOptions: { types: [], allowJs: true },
+  });
+}
+
+/**
+ * A directory below the repo root with its own tsconfig.json (an Expo app, a
+ * design sandbox, a monorepo package). Its files are analyzed with its own
+ * compiler options and path aliases, not the root's.
+ */
+interface SubProject {
+  /** Repo-relative dir with trailing slash, e.g. "mobile/". */
+  dir: string;
+  tsconfig: string;
+}
+
 export class TypeScriptAnalyzer implements Analyzer {
   name = "typescript";
-  private project: Project;
+  /** Root project: stays warm across refreshes for fast incremental updates. */
+  private root: Project;
+  private subProjects: SubProject[];
+  /**
+   * At most one sub-project is held at a time, and it is dropped at the end of
+   * each refresh. Sub-projects load only the files being analyzed (plus their
+   * in-repo imports), so peak memory is root + one sub-project, never the sum.
+   */
+  private active?: { sub: SubProject; project: Project };
 
   constructor(private repoRoot: string) {
     const tsconfig = path.join(repoRoot, "tsconfig.json");
-    if (existsSync(tsconfig)) {
-      this.project = new Project({
-        tsConfigFilePath: tsconfig,
-        skipAddingFilesFromTsConfig: false,
-        resolutionHost: repoOnlyResolution,
-        // allowJs: .js/.mjs files are indexed whatever the tsconfig says, and
-        // the checker only binds them when JS is allowed.
-        compilerOptions: { types: [], allowJs: true },
-      });
-    } else {
-      this.project = new Project({
-        compilerOptions: {
-          allowJs: true,
-          jsx: ts.JsxEmit.Preserve,
-          target: ScriptTarget.ES2022,
-          moduleResolution: ts.ModuleResolutionKind.Bundler,
-          strict: false,
-          types: [],
-        },
-        resolutionHost: repoOnlyResolution,
-      });
+    this.root = makeProject(existsSync(tsconfig) ? tsconfig : undefined, true);
+    this.subProjects = fg
+      .sync("**/tsconfig.json", {
+        cwd: repoRoot,
+        ignore: ["**/node_modules/**", ...DEFAULT_IGNORES],
+        followSymbolicLinks: false,
+      })
+      .filter((p) => p !== "tsconfig.json")
+      .map((p) => ({ dir: p.slice(0, -"tsconfig.json".length), tsconfig: path.join(repoRoot, p) }))
+      // deepest first, so the nearest tsconfig wins
+      .sort((a, b) => b.dir.length - a.dir.length);
+    // A sub-project's files belong to it even if the root tsconfig includes them.
+    for (const sf of this.root.getSourceFiles()) {
+      if (this.subProjectOf(this.rel(sf.getFilePath()))) this.root.removeSourceFile(sf);
     }
   }
 
@@ -99,54 +149,86 @@ export class TypeScriptAnalyzer implements Analyzer {
     return path.join(this.repoRoot, relPath);
   }
 
+  private rel(absPath: string): string {
+    return path.relative(this.repoRoot, absPath).split(path.sep).join("/");
+  }
+
+  private subProjectOf(relPath: string): SubProject | undefined {
+    return this.subProjects.find((s) => relPath.startsWith(s.dir));
+  }
+
+  /** The project that owns a file, creating (and swapping in) its sub-project if needed. */
+  private projectFor(relPath: string): Project {
+    const sub = this.subProjectOf(relPath);
+    if (!sub) return this.root;
+    if (this.active?.sub !== sub) {
+      this.active = { sub, project: makeProject(sub.tsconfig, false) };
+    }
+    return this.active.project;
+  }
+
+  private sourceFile(relPath: string) {
+    const project = this.projectFor(relPath);
+    return (
+      project.getSourceFile(this.abs(relPath)) ??
+      project.addSourceFileAtPathIfExists(this.abs(relPath))
+    );
+  }
+
   onFilesChanged(changed: string[], added: string[], deleted: string[]): void {
-    for (const p of deleted) {
-      if (!this.handles(p)) continue;
-      this.project.getSourceFile(this.abs(p))?.forget();
+    // Sub-projects are rebuilt from disk on demand; only the warm root needs syncing.
+    const inRoot = (p: string) => this.handles(p) && !this.subProjectOf(p);
+    for (const p of deleted.filter(inRoot)) {
+      this.root.getSourceFile(this.abs(p))?.forget();
     }
-    for (const p of changed) {
-      if (!this.handles(p)) continue;
-      const sf = this.project.getSourceFile(this.abs(p));
+    for (const p of changed.filter(inRoot)) {
+      const sf = this.root.getSourceFile(this.abs(p));
       if (sf) sf.refreshFromFileSystemSync();
-      else this.project.addSourceFileAtPathIfExists(this.abs(p));
+      else this.root.addSourceFileAtPathIfExists(this.abs(p));
     }
-    for (const p of added) {
-      if (!this.handles(p)) continue;
-      if (!this.project.getSourceFile(this.abs(p))) {
-        this.project.addSourceFileAtPathIfExists(this.abs(p));
+    for (const p of added.filter(inRoot)) {
+      if (!this.root.getSourceFile(this.abs(p))) {
+        this.root.addSourceFileAtPathIfExists(this.abs(p));
       }
     }
   }
 
   analyze(relPaths: string[]): Map<string, FileAnalysis> {
     const out = new Map<string, FileAnalysis>();
+    // Group by owning project so a sub-project is built once per batch, and add
+    // the whole group before analyzing so the program is created only once.
+    const groups = new Map<SubProject | undefined, string[]>();
     for (const rel of relPaths) {
-      const sf =
-        this.project.getSourceFile(this.abs(rel)) ??
-        this.project.addSourceFileAtPathIfExists(this.abs(rel));
-      if (!sf) {
-        out.set(rel, {
-          nodes: [{ id: fileNodeId(rel), kind: "file", name: rel, filePath: rel }],
-          edges: [],
-        });
-        continue;
-      }
-      const fid = fileNodeId(rel);
-      const { nodes, fnIds } = extractSymbols(sf, rel);
-      const edges = [
-        ...extractImports(sf, rel, this.repoRoot, fid),
-        ...extractCalls(sf, rel, this.repoRoot, fnIds, fid),
-      ];
-      out.set(rel, { nodes, edges });
+      const sub = this.subProjectOf(rel);
+      groups.set(sub, [...(groups.get(sub) ?? []), rel]);
+    }
+    for (const group of groups.values()) {
+      for (const rel of group) this.sourceFile(rel);
+      for (const rel of group) out.set(rel, this.analyzeOne(rel));
     }
     return out;
   }
 
+  private analyzeOne(rel: string): FileAnalysis {
+    const sf = this.sourceFile(rel);
+    if (!sf) {
+      return { nodes: [{ id: fileNodeId(rel), kind: "file", name: rel, filePath: rel }], edges: [] };
+    }
+    const fid = fileNodeId(rel);
+    const { nodes, fnIds } = extractSymbols(sf, rel);
+    const edges = [
+      ...extractImports(sf, rel, this.repoRoot, fid),
+      ...extractCalls(sf, rel, this.repoRoot, fnIds, fid),
+    ];
+    return { nodes, edges };
+  }
+
+  finishRefresh(): void {
+    this.active = undefined;
+  }
+
   /** Exposed for convention extractors that need AST access (M3). */
   getSourceFile(relPath: string) {
-    return (
-      this.project.getSourceFile(this.abs(relPath)) ??
-      this.project.addSourceFileAtPathIfExists(this.abs(relPath))
-    );
+    return this.sourceFile(relPath);
   }
 }

@@ -5,6 +5,7 @@ A semantic knowledge-graph MCP server for any codebase. PinPoint indexes a repo 
 ## How it works
 
 - **Generic core** (zero config): a TypeScript/JavaScript analyzer built on ts-morph loads the target repo's own `tsconfig.json` (path aliases like `@/*` resolve automatically) and extracts files, symbols (with compact signatures + first JSDoc line), import edges, and compiler-resolved call edges into a per-repo SQLite database at `~/.pinpoint/<hash>-<name>/index.db`.
+- **Nested projects**: a directory with its own `tsconfig.json` (an Expo app, a monorepo package) is analyzed with its own compiler options and aliases, so `~/…` in `mobile/` resolves against `mobile/tsconfig.json`, not the root's.
 - **Repo-only types**: third-party typings in `node_modules` are never loaded (except React's, which flow through every component). The graph only links repo declarations, and skipping the rest halves memory: a 250K LOC Next.js + Expo repo indexes in ~27s within Node's default heap.
 - **Convention layer** (optional): a `pinpoint.config.ts` in the target repo promotes its domain patterns — routes, services, event emits/handlers, DB-model usage, permission gates — to first-class graph nodes and edges, using a closed set of declarative extractors. See `examples/pinpoint.config.figurints.ts`.
 - **Always fresh**: every tool call runs a lazy incremental check (mtime/size fast path → content hash → reindex only changed files → repair cross-file edges). Zero-change check is ~20ms; editing a few files costs <500ms; no daemon, no manual reindexing.

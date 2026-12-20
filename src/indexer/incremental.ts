@@ -4,6 +4,9 @@ import { diffAgainstIndex, hashFile, scanRepo, type ScanOptions } from "./scan.j
 import { fileNodeId } from "../analyzers/typescript/ids.js";
 import { setMeta } from "../graph/db.js";
 
+/** Files analyzed (and augmented) per batch. */
+const ANALYZE_BATCH = 100;
+
 export interface RefreshSummary {
   added: number;
   changed: number;
@@ -35,7 +38,8 @@ export class Indexer {
     const scanned = scanRepo(this.repoRoot, this.scanOptions);
     const indexed = this.store.allFiles();
     const diff = diffAgainstIndex(this.repoRoot, scanned, indexed);
-    const toAnalyze = [...diff.added, ...diff.changed];
+    // Sorted so files sharing a directory (and so a sub-project) are batched together.
+    const toAnalyze = [...diff.added, ...diff.changed].sort();
 
     if (toAnalyze.length === 0 && diff.deleted.length === 0) {
       for (const f of diff.touched) this.store.touchFile(f.path, f.mtimeMs, f.size);
@@ -51,24 +55,31 @@ export class Indexer {
 
     for (const a of this.analyzers) a.onFilesChanged(diff.changed, diff.added, diff.deleted);
 
-    // Analyze outside the write transaction (checker work dominates), write inside.
+    // Analyze outside the write transaction (checker work dominates), write
+    // inside. Batches run convention extractors while the files' project is
+    // still loaded: analyzers hold one nested tsconfig project at a time.
     const results = new Map<string, FileAnalysis>();
-    for (const a of this.analyzers) {
-      const mine = toAnalyze.filter((p) => a.handles(p) && !results.has(p));
-      if (mine.length === 0) continue;
-      for (const [p, analysis] of a.analyze(mine)) results.set(p, analysis);
-    }
-    for (const p of toAnalyze) {
-      if (!results.has(p)) {
-        // No analyzer claims it: bare file node so it's still searchable by path.
-        results.set(p, {
-          nodes: [{ id: fileNodeId(p), kind: "file", name: p, filePath: p }],
-          edges: [],
-        });
+    for (let i = 0; i < toAnalyze.length; i += ANALYZE_BATCH) {
+      const batch = toAnalyze.slice(i, i + ANALYZE_BATCH);
+      const batchResults = new Map<string, FileAnalysis>();
+      for (const a of this.analyzers) {
+        const mine = batch.filter((p) => a.handles(p) && !batchResults.has(p));
+        if (mine.length === 0) continue;
+        for (const [p, analysis] of a.analyze(mine)) batchResults.set(p, analysis);
       }
-    }
-    if (this.augment) {
-      for (const [p, analysis] of results) this.augment(p, analysis);
+      for (const p of batch) {
+        if (!batchResults.has(p)) {
+          // No analyzer claims it: bare file node so it's still searchable by path.
+          batchResults.set(p, {
+            nodes: [{ id: fileNodeId(p), kind: "file", name: p, filePath: p }],
+            edges: [],
+          });
+        }
+      }
+      if (this.augment) {
+        for (const [p, analysis] of batchResults) this.augment(p, analysis);
+      }
+      for (const [p, analysis] of batchResults) results.set(p, analysis);
     }
 
     let repair = { resolved: 0, dangling: 0 };
@@ -86,6 +97,7 @@ export class Indexer {
       repair = this.store.repairEdges();
       setMeta(this.store.db, "last_index", String(Date.now()));
     });
+    for (const a of this.analyzers) a.finishRefresh?.();
 
     return {
       added: diff.added.length,

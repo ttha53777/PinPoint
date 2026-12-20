@@ -6,7 +6,7 @@ import type { ScannedFile } from "../types.js";
 
 const DEFAULT_GLOBS = ["**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"];
 
-const DEFAULT_IGNORES = [
+export const DEFAULT_IGNORES = [
   "**/node_modules/**",
   "**/.git/**",
   "**/.next/**",

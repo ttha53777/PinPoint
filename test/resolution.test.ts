@@ -25,4 +25,14 @@ describe("module resolution", () => {
     // Card returns JSX; with no React typings in the fixture that infers as any.
     expect(engine.getSymbol({ name: "Card" })).toContain("src/Card.tsx:1 component Card () exported");
   });
+
+  it("analyzes a nested tsconfig project with its own path aliases", () => {
+    const out = engine.whoCalls({ name: "useTheme" });
+    expect(out).toContain("mobile/src/Screen.tsx");
+    expect(out).not.toContain("~"); // resolved via the checker, not a name guess
+  });
+
+  it("resolves calls from a nested project into the root project", () => {
+    expect(engine.whoCalls({ name: "add" })).toContain("component Screen");
+  });
 });

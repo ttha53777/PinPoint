@@ -47,6 +47,8 @@ export interface Analyzer {
   onFilesChanged(changed: string[], added: string[], deleted: string[]): void;
   /** Analyze the given files (all satisfy handles()). Keyed by relPath. */
   analyze(relPaths: string[]): Map<string, FileAnalysis>;
+  /** Called once a refresh has been written; drop anything only that refresh needed. */
+  finishRefresh?(): void;
 }
 
 export interface ScannedFile {
