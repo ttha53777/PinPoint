@@ -1,5 +1,6 @@
 import { changedExports, type Store } from "../graph/store.js";
 import type { Analyzer, FileAnalysis } from "../types.js";
+import path from "node:path";
 import { diffAgainstIndex, hashFile, scanRepo, type DiffResult, type ScanOptions } from "./scan.js";
 import { fileNodeId } from "../analyzers/typescript/ids.js";
 import { deleteMeta, getMeta, setMeta, type Db } from "../graph/db.js";
@@ -16,6 +17,9 @@ const REPAIR_PENDING = "repair_pending";
  */
 const SURFACE_CHANGED = "surface_changed";
 
+/** {tsconfig path: effective-options fingerprint}, to tell real config changes from cosmetic ones. */
+const CONFIG_FINGERPRINTS = "config_fingerprints";
+
 type ChangedExports = Record<string, string[]>;
 
 function readChanged(db: Db): ChangedExports {
@@ -23,10 +27,16 @@ function readChanged(db: Db): ChangedExports {
   return raw ? (JSON.parse(raw) as ChangedExports) : {};
 }
 
+function isTsconfig(relPath: string): boolean {
+  return /(^|\/)[tj]sconfig[^/]*\.json$/.test(relPath);
+}
+
 export interface RefreshSummary {
   added: number;
   changed: number;
   deleted: number;
+  /** Unchanged files re-analyzed because their tsconfig's effective options changed. */
+  reconfigured: number;
   /** Unchanged files re-analyzed because something they import changed its exports. */
   dependents: number;
   resolvedEdges: number;
@@ -58,12 +68,22 @@ export class Indexer {
     const diff = diffAgainstIndex(this.repoRoot, scanned, indexed);
     const toAnalyze = new Set([...diff.added, ...diff.changed]);
 
+    // A tsconfig edit (new path alias, new nested project) changes how every
+    // file under it resolves, though none of their contents changed.
+    let reconfigured = 0;
+    if ([...diff.added, ...diff.changed, ...diff.deleted].some(isTsconfig)) {
+      for (const f of this.filesUnderChangedConfigs([...diff.scanned.keys()])) {
+        if (!toAnalyze.has(f)) reconfigured++;
+        toAnalyze.add(f);
+      }
+    }
+
     if (toAnalyze.size === 0 && diff.deleted.length === 0) {
       for (const f of diff.touched) this.store.touchFile(f.path, f.mtimeMs, f.size);
       // A previous refresh that died before re-analyzing dependents or
       // finishing the final edge repair left the graph stale; finish now.
       if (!getMeta(this.store.db, SURFACE_CHANGED) && !getMeta(this.store.db, REPAIR_PENDING)) {
-        return { added: 0, changed: 0, deleted: 0, dependents: 0, resolvedEdges: 0, danglingEdges: 0, ms: performance.now() - t0 };
+        return { added: 0, changed: 0, deleted: 0, reconfigured, dependents: 0, resolvedEdges: 0, danglingEdges: 0, ms: performance.now() - t0 };
       }
     } else {
       for (const a of this.analyzers) a.onFilesChanged(diff.changed, diff.added, diff.deleted);
@@ -100,6 +120,7 @@ export class Indexer {
       added: diff.added.length,
       changed: diff.changed.length,
       deleted: diff.deleted.length,
+      reconfigured,
       dependents: dependents.length,
       resolvedEdges: repair.resolved,
       danglingEdges: repair.dangling,
@@ -196,6 +217,33 @@ export class Indexer {
       if (!done.has(importer)) out.add(importer);
     }
     return [...out].sort();
+  }
+
+  /**
+   * Files governed by a tsconfig whose effective compiler options changed
+   * (an edit to it or to a config it extends). Whitespace and comment edits
+   * change nothing. A file belongs to its nearest config: a root config
+   * change doesn't touch a nested project with its own.
+   */
+  private filesUnderChangedConfigs(files: string[]): string[] {
+    const configs = files.filter(isTsconfig);
+    const before = JSON.parse(getMeta(this.store.db, CONFIG_FINGERPRINTS) ?? "{}") as Record<string, string>;
+    const after: Record<string, string> = {};
+    for (const c of configs) {
+      after[c] = this.analyzers.map((a) => a.configFingerprint?.(c) ?? "").join("|");
+    }
+    const changed = [...new Set([...Object.keys(before), ...configs])].filter((c) => before[c] !== after[c]);
+    setMeta(this.store.db, CONFIG_FINGERPRINTS, JSON.stringify(after));
+    if (changed.length === 0) return [];
+    for (const a of this.analyzers) a.reset?.();
+    const dirOf = (c: string) => c.slice(0, c.length - path.posix.basename(c).length);
+    // Only tsconfig.json/jsconfig.json define a project; tsconfig.base.json etc. are only extended.
+    const projectDirs = configs.filter((c) => /(^|\/)[tj]sconfig\.json$/.test(c)).map(dirOf);
+    const changedDirs = new Set(changed.map(dirOf));
+    return files.filter((f) => {
+      const owner = projectDirs.filter((d) => f.startsWith(d)).sort((a, b) => b.length - a.length)[0];
+      return owner !== undefined && changedDirs.has(owner);
+    });
   }
 
   private repair(): { resolved: number; dangling: number } {

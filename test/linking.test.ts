@@ -92,6 +92,36 @@ describe("dependents of an export change", () => {
   });
 });
 
+describe("tsconfig changes", () => {
+  it("re-resolves files when a path alias is added, and stays right after restart", () => {
+    write("src/alias.ts", 'import { foo } from "#lib/a";\nexport function viaAlias() { return foo(); }\n');
+    const e = open();
+    expect(e.whatCalls({ name: "viaAlias" })).toContain("none");
+    write("tsconfig.json", tsconfig({ "@/*": ["src/*"], "#lib/*": ["src/*"] }));
+    e.refresh();
+    expect(e.whatCalls({ name: "viaAlias" })).toContain("src/a.ts");
+    expect(open().whatCalls({ name: "viaAlias" })).toContain("src/a.ts");
+  });
+
+  it("ignores cosmetic tsconfig edits", () => {
+    const e = open();
+    write("tsconfig.json", tsconfig({ "@/*": ["src/*"] }).replace("{", "{\n  // comment\n"));
+    const s = e.refresh();
+    expect(s.changed).toBe(1); // the tsconfig itself
+    expect(s.reconfigured).toBe(0);
+  });
+
+  it("re-analyzes a nested project only when its own config changes", () => {
+    write("pkg/tsconfig.json", tsconfig({}));
+    write("pkg/x.ts", "export const y = 1;\n");
+    const e = open();
+    write("pkg/tsconfig.json", tsconfig({ "~/*": ["./*"] }));
+    const s = e.refresh();
+    expect(s.changed).toBe(1); // the config
+    expect(s.reconfigured).toBe(1); // pkg/x.ts, not src/*
+  });
+});
+
 describe("object-literal and arrow-property methods", () => {
   beforeEach(() => {
     write(

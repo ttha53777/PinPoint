@@ -47,6 +47,13 @@ export interface Analyzer {
   onFilesChanged(changed: string[], added: string[], deleted: string[]): void;
   /** Analyze the given files (all satisfy handles()). Keyed by relPath. */
   analyze(relPaths: string[]): Map<string, FileAnalysis>;
+  /**
+   * Fingerprint of the effective settings a config file (e.g. tsconfig.json)
+   * gives this analyzer; files under it are re-analyzed when it changes.
+   */
+  configFingerprint?(relPath: string): string;
+  /** Drop all cached project state (compiler options changed); rebuild lazily. */
+  reset?(): void;
   /** Called once a refresh has been written; drop anything only that refresh needed. */
   finishRefresh?(): void;
 }

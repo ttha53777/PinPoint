@@ -4,7 +4,12 @@ import { readFileSync, statSync, existsSync } from "node:fs";
 import path from "node:path";
 import type { ScannedFile } from "../types.js";
 
-const DEFAULT_GLOBS = ["**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"];
+const DEFAULT_GLOBS = [
+  "**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+  // Indexed as bare file nodes so an edit is noticed: it changes how every
+  // file under it resolves.
+  "**/{tsconfig,jsconfig}*.json",
+];
 
 export const DEFAULT_IGNORES = [
   "**/node_modules/**",

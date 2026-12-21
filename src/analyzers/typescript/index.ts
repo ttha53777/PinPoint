@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import fg from "fast-glob";
 import path from "node:path";
@@ -259,6 +260,34 @@ export class TypeScriptAnalyzer implements Analyzer {
       ...extractReferences(sf, rel, declIds, fid, resolver),
     ];
     return { nodes, edges };
+  }
+
+  configFingerprint(relPath: string): string {
+    const abs = this.abs(relPath);
+    if (!existsSync(abs)) return "missing";
+    // A bare base config (tsconfig.base.json) still fingerprints by its own
+    // options; a config that extends it picks up its changes through parsing.
+    let diagnostic = "";
+    const parsed = ts.getParsedCommandLineOfConfigFile(abs, {}, {
+      ...ts.sys,
+      // Options only: don't walk the tree to expand `include`.
+      readDirectory: () => [],
+      onUnRecoverableConfigFileDiagnostic: (d) => {
+        diagnostic = ts.flattenDiagnosticMessageText(d.messageText, "\n");
+      },
+    });
+    if (!parsed) return `error:${diagnostic}`;
+    const { configFilePath: _, pathsBasePath: __, ...options } = parsed.options as Record<string, unknown>;
+    return createHash("sha1")
+      .update(JSON.stringify([options, parsed.raw?.include, parsed.raw?.exclude, parsed.raw?.files]))
+      .digest("hex")
+      .slice(0, 16);
+  }
+
+  reset(): void {
+    this._root = undefined;
+    this._subProjects = undefined;
+    this.active = undefined;
   }
 
   finishRefresh(): void {
