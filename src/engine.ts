@@ -10,6 +10,13 @@ import { loadConventions, type LoadedConventions } from "./config/load.js";
 
 export interface EngineOptions {
   dbPath?: string;
+  /**
+   * Skip the per-tool-call freshness check when the last refresh finished
+   * less than this many ms ago. A no-op check costs ~40ms (repo scan), and
+   * agents often fire several tool calls back to back. 0 (default) checks
+   * every call; the MCP server turns it on.
+   */
+  refreshDebounceMs?: number;
 }
 
 /**
@@ -21,13 +28,16 @@ export class Engine {
   readonly queries: Queries;
   private indexer: Indexer;
   lastRefresh?: RefreshSummary;
+  /** performance.now() when the last refresh finished. */
+  private lastRefreshAt = -Infinity;
 
   private constructor(
     readonly repoRoot: string,
     readonly db: Db,
     private store: Store,
     private analyzer: TypeScriptAnalyzer,
-    readonly conventions: LoadedConventions
+    readonly conventions: LoadedConventions,
+    private refreshDebounceMs: number
   ) {
     this.queries = new Queries(db);
     this.indexer = new Indexer(
@@ -50,12 +60,19 @@ export class Engine {
     }
     const store = new Store(db);
     const analyzer = new TypeScriptAnalyzer(root);
-    return new Engine(root, db, store, analyzer, conventions);
+    return new Engine(root, db, store, analyzer, conventions, opts.refreshDebounceMs ?? 0);
   }
 
+  /** Always rescans. Tool methods go through ensureFresh() instead. */
   refresh(): RefreshSummary {
     this.lastRefresh = this.indexer.refresh();
+    this.lastRefreshAt = performance.now();
     return this.lastRefresh;
+  }
+
+  private ensureFresh(): void {
+    if (performance.now() - this.lastRefreshAt < this.refreshDebounceMs) return;
+    this.refresh();
   }
 
   fullReindex(): RefreshSummary {
@@ -73,7 +90,7 @@ export class Engine {
     exported_only?: boolean;
     limit?: number;
   }): string {
-    this.refresh();
+    this.ensureFresh();
     const limit = clamp(args.limit, 20, 100);
     let result;
     try {
@@ -113,7 +130,7 @@ export class Engine {
   }
 
   getSymbol(args: { name: string; file?: string }): string {
-    this.refresh();
+    this.ensureFresh();
     const matches = this.resolveSymbol(args.name, args.file);
     if (matches.length === 0) return `symbol not found: ${args.name}`;
     if (matches.length > 1) {
@@ -151,7 +168,7 @@ export class Engine {
   private callTraversal(args: { name: string; file?: string; depth?: number; limit?: number },
     direction: "in" | "out"
   ): string {
-    this.refresh();
+    this.ensureFresh();
     const matches = this.resolveSymbol(args.name, args.file);
     if (matches.length === 0) return `symbol not found: ${args.name}`;
     if (matches.length > 1) {
@@ -191,7 +208,7 @@ export class Engine {
    * files that import it by name.
    */
   findReferences(args: { name: string; file?: string; limit?: number }): string {
-    this.refresh();
+    this.ensureFresh();
     const matches = this.resolveSymbol(args.name, args.file);
     if (matches.length === 0) return `symbol not found: ${args.name}`;
     if (matches.length > 1) {
@@ -235,7 +252,7 @@ export class Engine {
   }
 
   fileOutline(args: { path: string }): string {
-    this.refresh();
+    this.ensureFresh();
     const rel = path.isAbsolute(args.path)
       ? path.relative(this.repoRoot, args.path).split(path.sep).join("/")
       : args.path;
@@ -280,7 +297,7 @@ export class Engine {
   }
 
   dependencies(args: { path: string; direction?: "in" | "out" | "both" }): string {
-    this.refresh();
+    this.ensureFresh();
     const rel = path.isAbsolute(args.path)
       ? path.relative(this.repoRoot, args.path).split(path.sep).join("/")
       : args.path;
@@ -321,7 +338,7 @@ export class Engine {
    * 5–8 files an agent would otherwise open to orient itself.
    */
   domainOverview(args: { domain: string }): string {
-    this.refresh();
+    this.ensureFresh();
     if (!this.conventions.configPath) {
       return "no convention config for this repo (add pinpoint.config.ts) — try search_symbols or get_dependencies instead";
     }
@@ -386,7 +403,7 @@ export class Engine {
   }
 
   traceEvent(args: { action: string }): string {
-    this.refresh();
+    this.ensureFresh();
     const nodes = this.queries.findByName(args.action).filter((n) => n.kind === "event_action");
     if (nodes.length === 0) {
       const search = this.queries.searchSymbols({
@@ -419,7 +436,7 @@ export class Engine {
   }
 
   checkBoundaries(): string {
-    this.refresh();
+    this.ensureFresh();
     const lines: string[] = [];
     const rules = this.conventions.boundaries ?? [];
     if (rules.length > 0) {
@@ -448,7 +465,7 @@ export class Engine {
   }
 
   stats(): string {
-    this.refresh();
+    this.ensureFresh();
     const s = this.queries.stats() as Record<string, any>;
     const r = this.lastRefresh;
     const lines = [

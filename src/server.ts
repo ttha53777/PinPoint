@@ -5,8 +5,21 @@ import { Engine } from "./engine.js";
 
 const log = (msg: string) => process.stderr.write(`pinpoint: ${msg}\n`);
 
+/**
+ * Tool calls within this window of the last refresh reuse it. An agent's own
+ * edit-then-query takes longer than this (a model turn sits between them), so
+ * in practice it only collapses parallel/back-to-back calls. 0 disables.
+ */
+const DEFAULT_REFRESH_DEBOUNCE_MS = 1000;
+
+function refreshDebounceMs(): number {
+  const raw = process.env.PINPOINT_REFRESH_DEBOUNCE_MS;
+  const n = raw === undefined ? NaN : Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : DEFAULT_REFRESH_DEBOUNCE_MS;
+}
+
 export async function startServer(repoPath: string): Promise<void> {
-  const engine = Engine.open(repoPath);
+  const engine = Engine.open(repoPath, { refreshDebounceMs: refreshDebounceMs() });
   const server = new McpServer({ name: "pinpoint", version: "0.1.0" });
 
   const text = (fn: () => string) => {

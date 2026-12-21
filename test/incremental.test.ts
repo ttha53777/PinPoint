@@ -79,3 +79,22 @@ describe("incremental refresh", () => {
     expect(engine.searchSymbols({ query: "EXTRA" })).toContain("const EXTRA");
   });
 });
+
+describe("refresh debounce", () => {
+  it("reuses a recent refresh for tool calls; explicit refresh() always rescans", () => {
+    const debounced = Engine.open(repo, {
+      dbPath: path.join(tmp, "debounced.db"),
+      refreshDebounceMs: 60_000,
+    });
+    debounced.refresh();
+    writeFileSync(
+      path.join(repo, "src/extra.ts"),
+      "export function shiny(): string { return 'new'; }\n"
+    );
+    // Inside the window: the tool call answers from the last refresh.
+    expect(debounced.getSymbol({ name: "shiny" })).toContain("not found");
+    expect(debounced.refresh().added).toBe(1);
+    expect(debounced.getSymbol({ name: "shiny" })).toContain("function shiny");
+    debounced.db.close();
+  });
+});

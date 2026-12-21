@@ -57,7 +57,7 @@ pinpoint stats <repo>
 pinpoint serve <repo>               # MCP server on stdio
 ```
 
-`PINPOINT_HOME` moves the index store; `PINPOINT_CONFIG` points at a convention config outside the target repo.
+`PINPOINT_HOME` moves the index store; `PINPOINT_CONFIG` points at a convention config outside the target repo. `PINPOINT_REFRESH_DEBOUNCE_MS` (default 1000, `0` to disable) lets `serve` reuse an index refresh for tool calls made within that many ms of the last one.
 
 ## Convention config
 
