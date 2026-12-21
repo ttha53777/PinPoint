@@ -1,7 +1,8 @@
 import path from "node:path";
-import type { SourceFile } from "ts-morph";
+import type { Node, SourceFile } from "ts-morph";
 import type { EdgeRec } from "../../types.js";
 import { isIgnoredPath } from "../../indexer/scan.js";
+import { startLine } from "./lines.js";
 
 function toRel(repoRoot: string, absPath: string): string {
   return path.relative(repoRoot, absPath).split(path.sep).join("/");
@@ -37,10 +38,9 @@ export function extractImports(
 
 function importEdge(
   sf: SourceFile,
-  decl: {
+  decl: Node & {
     getModuleSpecifierValue(): string | undefined;
     getModuleSpecifierSourceFile(): SourceFile | undefined;
-    getStartLineNumber(): number;
   },
   kind: string,
   names: string[],
@@ -63,7 +63,7 @@ function importEdge(
     dstKey,
     kind,
     filePath: relPath,
-    line: decl.getStartLineNumber(),
+    line: startLine(decl),
     meta: names.length ? { names } : undefined,
   };
 }

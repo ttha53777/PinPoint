@@ -7,6 +7,7 @@ import {
 } from "ts-morph";
 import type { NodeRec } from "../../types.js";
 import { cleanTypeText, fileNodeId, nodeId } from "./ids.js";
+import { endLine, startLine } from "./lines.js";
 
 type FunctionLike = Node & {
   getParameters(): { getName(): string; getTypeNode(): Node | undefined }[];
@@ -97,8 +98,8 @@ export function extractSymbols(sf: SourceFile, relPath: string): SymbolExtractio
       name,
       filePath: relPath,
       container: opts.container,
-      startLine: decl.getStartLineNumber(),
-      endLine: decl.getEndLineNumber(),
+      startLine: startLine(decl),
+      endLine: endLine(decl),
       exported: opts.exported ?? false,
       signature: opts.signature,
       doc: opts.doc,

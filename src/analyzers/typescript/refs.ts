@@ -1,6 +1,7 @@
 import { Node, SyntaxKind, type SourceFile } from "ts-morph";
 import type { EdgeRec } from "../../types.js";
 import type { SymbolResolver } from "./resolve.js";
+import { startLine } from "./lines.js";
 
 /**
  * Usage edges beyond plain calls (which extract-calls owns):
@@ -54,7 +55,7 @@ export function extractReferences(
       dstKey: res.dstKey,
       kind,
       filePath: relPath,
-      line: at.getStartLineNumber(),
+      line: startLine(at),
       confidence: "high",
     });
   };

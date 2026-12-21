@@ -1,6 +1,7 @@
 import { Node, SyntaxKind, type SourceFile } from "ts-morph";
 import type { EdgeRec } from "../../types.js";
 import type { SymbolResolver } from "./resolve.js";
+import { startLine } from "./lines.js";
 
 /** Callee prefixes that are never interesting in-repo call edges. */
 const NOISE = [
@@ -75,7 +76,7 @@ export function extractCalls(
     else continue;
 
     const src = enclosing(call);
-    const line = call.getStartLineNumber();
+    const line = startLine(call);
     const res = resolver.resolve(nameNode);
     if (res.kind === "repo") {
       edges.push({ src, dst: res.dst, dstKey: res.dstKey, kind: "calls", filePath: relPath, line, confidence: "high" });

@@ -3,6 +3,7 @@ import path from "node:path";
 import { minimatch } from "minimatch";
 import { Node, SyntaxKind, type SourceFile } from "ts-morph";
 import { nodeId } from "../analyzers/typescript/ids.js";
+import { startLine } from "../analyzers/typescript/lines.js";
 import { extractPrismaModels } from "../extractors/prisma-models.js";
 import type { EdgeRec, FileAnalysis, NodeRec } from "../types.js";
 import type { ConventionConfig, DerivedNode, FileFacts } from "./types.js";
@@ -114,7 +115,7 @@ export class ConventionRunner {
 
     for (const call of sf.getDescendantsOfKind(SyntaxKind.CallExpression)) {
       const calleeText = call.getExpression().getText();
-      const line = call.getStartLineNumber();
+      const line = startLine(call);
       for (const ex of astExtractors) {
         if (ex.type === "call") {
           if (calleeText !== ex.callee && !calleeText.endsWith(`.${ex.callee}`)) continue;
@@ -161,7 +162,7 @@ export class ConventionRunner {
           const member = pa.getName();
           const mapped = ex.mapName ? ex.mapName(member) : member;
           if (mapped === null || mapped === undefined) continue; // config opted out of this member
-          const line = pa.getStartLineNumber();
+          const line = startLine(pa);
           const srcId = enclosing(line);
           const dedup = `${ex.edgeKind}|${srcId}|${mapped}`;
           if (seen.has(dedup)) continue; // one edge per (symbol, model), not per usage
@@ -192,7 +193,7 @@ function registryEntries(sf: SourceFile, exportName: string): DerivedNode[] {
   const iface = sf.getInterface(exportName);
   if (iface) {
     for (const p of iface.getProperties()) {
-      out.push({ name: p.getName().replace(/^["']|["']$/g, ""), line: p.getStartLineNumber() });
+      out.push({ name: p.getName().replace(/^["']|["']$/g, ""), line: startLine(p) });
     }
     return out;
   }
@@ -200,7 +201,7 @@ function registryEntries(sf: SourceFile, exportName: string): DerivedNode[] {
   const alias = sf.getTypeAlias(exportName);
   if (alias) {
     for (const lit of alias.getDescendantsOfKind(SyntaxKind.StringLiteral)) {
-      out.push({ name: lit.getLiteralValue(), line: lit.getStartLineNumber() });
+      out.push({ name: lit.getLiteralValue(), line: startLine(lit) });
     }
     return out;
   }
@@ -218,12 +219,12 @@ function registryEntries(sf: SourceFile, exportName: string): DerivedNode[] {
     if (Node.isObjectLiteralExpression(init)) {
       for (const p of init.getProperties()) {
         if (Node.isPropertyAssignment(p) || Node.isShorthandPropertyAssignment(p)) {
-          out.push({ name: p.getName().replace(/^["']|["']$/g, ""), line: p.getStartLineNumber() });
+          out.push({ name: p.getName().replace(/^["']|["']$/g, ""), line: startLine(p) });
         }
       }
     } else {
       for (const lit of init.getDescendantsOfKind(SyntaxKind.StringLiteral)) {
-        out.push({ name: lit.getLiteralValue(), line: lit.getStartLineNumber() });
+        out.push({ name: lit.getLiteralValue(), line: startLine(lit) });
       }
     }
   }
