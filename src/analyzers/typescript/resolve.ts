@@ -85,18 +85,57 @@ export class SymbolResolver {
       (Node.isConstructorDeclaration(decl) ? "constructor" : undefined) ??
       (decl as { getName?(): string | undefined }).getName?.() ??
       target.getName();
-    const container =
-      Node.isMethodDeclaration(decl) || Node.isConstructorDeclaration(decl)
-        ? decl.getFirstAncestorByKind(SyntaxKind.ClassDeclaration)?.getName()
-        : undefined;
+    const container = containerOf(decl);
     const dstKey = symbolDstKey(declRel, declName, container);
     const dst = declRel === this.relPath ? this.declIds.get(decl) : undefined;
     return { kind: "repo", dst, dstKey };
   }
 }
 
+/** Top-level `const x = { … }` whose literal directly holds this member, if any. */
+function objectOwner(member: Node): Node | undefined {
+  let obj = member.getParent();
+  if (!obj || !Node.isObjectLiteralExpression(obj)) return undefined;
+  let cur: Node | undefined = obj.getParent();
+  while (cur && (Node.isAsExpression(cur) || Node.isSatisfiesExpression(cur) || Node.isParenthesizedExpression(cur))) {
+    cur = cur.getParent();
+  }
+  if (!cur || !Node.isVariableDeclaration(cur) || !isExtractedDeclaration(cur)) return undefined;
+  return cur;
+}
+
+function isFunctionValued(member: Node): boolean {
+  if (Node.isMethodDeclaration(member)) return true;
+  if (Node.isPropertyAssignment(member) || Node.isPropertyDeclaration(member)) {
+    const init = member.getInitializer();
+    return !!init && (Node.isArrowFunction(init) || Node.isFunctionExpression(init));
+  }
+  return false;
+}
+
+/** The container name extract-symbols gives a method-like node. */
+function containerOf(decl: Node): string | undefined {
+  if (Node.isMethodDeclaration(decl) || Node.isPropertyAssignment(decl)) {
+    const owner = objectOwner(decl);
+    if (owner) return (owner as unknown as { getName(): string }).getName();
+  }
+  if (Node.isMethodDeclaration(decl) || Node.isConstructorDeclaration(decl) || Node.isPropertyDeclaration(decl)) {
+    return decl.getFirstAncestorByKind(SyntaxKind.ClassDeclaration)?.getName();
+  }
+  return undefined;
+}
+
 /** Mirrors what extract-symbols actually turns into nodes. */
 export function isExtractedDeclaration(decl: Node): boolean {
+  // Function-valued members of a top-level object literal (`svc.create`).
+  if ((Node.isMethodDeclaration(decl) || Node.isPropertyAssignment(decl)) && objectOwner(decl)) {
+    return isFunctionValued(decl);
+  }
+  // Arrow-function class properties (`save = () => …`).
+  if (Node.isPropertyDeclaration(decl)) {
+    const cls = decl.getParent();
+    return isFunctionValued(decl) && Node.isClassDeclaration(cls) && Node.isSourceFile(cls.getParent());
+  }
   if (
     Node.isFunctionDeclaration(decl) ||
     Node.isInterfaceDeclaration(decl) ||

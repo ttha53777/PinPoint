@@ -136,6 +136,19 @@ export function extractSymbols(sf: SourceFile, relPath: string): SymbolExtractio
       });
       fnIds.set(m, id);
     }
+    // `save = (v) => …`: arrow-function class properties are methods in practice.
+    for (const prop of cls.getProperties()) {
+      const init = prop.getInitializer();
+      if (!init || !(Node.isArrowFunction(init) || Node.isFunctionExpression(init))) continue;
+      const id = push("method", prop.getName(), prop, {
+        container: className,
+        exported: cls.isExported(),
+        signature: fnSignature(init),
+        doc: firstDocLine(prop),
+      });
+      fnIds.set(init, id);
+      declIds.set(init, id);
+    }
   }
 
   for (const i of sf.getInterfaces()) {
@@ -179,6 +192,21 @@ export function extractSymbols(sf: SourceFile, relPath: string): SymbolExtractio
         const id = push(kind, name, decl, { exported, signature: fnSignature(init), doc });
         fnIds.set(init, id);
         declIds.set(init, id);
+      } else if (init && Node.isObjectLiteralExpression(stripAssertions(init))) {
+        push("const", name, decl, { exported, signature: objectSignature(stripAssertions(init)), doc });
+        // `export const userService = { create() {…}, remove: () => … }`: each
+        // function-valued member is a method of the object, so calls to
+        // userService.create() land on it.
+        for (const member of objectMethods(stripAssertions(init))) {
+          const id = push("method", member.name, member.decl, {
+            container: name,
+            exported,
+            signature: fnSignature(member.fn),
+            doc: firstDocLine(member.decl),
+          });
+          fnIds.set(member.fn, id);
+          declIds.set(member.fn, id);
+        }
       } else {
         const typeText = decl.getTypeNode()?.getText();
         const initText = init ? cleanTypeText(`= ${init.getText()}`, 60) : undefined;
@@ -192,6 +220,40 @@ export function extractSymbols(sf: SourceFile, relPath: string): SymbolExtractio
   }
 
   return { nodes, fnIds, declIds };
+}
+
+/** `{ … } as const` / `{ … } satisfies T` → the object literal itself. */
+function stripAssertions(node: Node): Node {
+  let cur = node;
+  while (Node.isAsExpression(cur) || Node.isSatisfiesExpression(cur) || Node.isParenthesizedExpression(cur)) {
+    cur = cur.getExpression();
+  }
+  return cur;
+}
+
+/** Function-valued members of an object literal: `m() {}`, `m: () => …`, `m: function () {}`. */
+export function objectMethods(obj: Node): { name: string; decl: Node; fn: Node }[] {
+  if (!Node.isObjectLiteralExpression(obj)) return [];
+  const out: { name: string; decl: Node; fn: Node }[] = [];
+  for (const p of obj.getProperties()) {
+    if (Node.isMethodDeclaration(p)) {
+      out.push({ name: p.getName(), decl: p, fn: p });
+    } else if (Node.isPropertyAssignment(p)) {
+      const init = p.getInitializer();
+      if (init && (Node.isArrowFunction(init) || Node.isFunctionExpression(init))) {
+        out.push({ name: p.getName(), decl: p, fn: init });
+      }
+    }
+  }
+  return out;
+}
+
+function objectSignature(obj: Node): string {
+  if (!Node.isObjectLiteralExpression(obj)) return "";
+  const keys = obj.getProperties().map((p) =>
+    Node.isSpreadAssignment(p) ? `...${p.getExpression().getText()}` : ((p as any).getName?.() ?? "?")
+  );
+  return cleanTypeText(`= { ${keys.join(", ")} }`, 120);
 }
 
 function classSignature(cls: ClassDeclaration): string | undefined {
