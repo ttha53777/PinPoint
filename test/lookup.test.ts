@@ -66,6 +66,7 @@ describe("file paths", () => {
     const out = e.dependencies({ path: "src/nope.ts" });
     expect(out).toContain("file not indexed: src/nope.ts");
     expect(out).not.toContain("imported by");
+    expect(e.dependencies({ path: "src/stor.ts" })).toContain("did you mean: src/store.ts");
   });
 });
 
@@ -96,5 +97,30 @@ describe("Container.member names", () => {
   it("search_symbols' exact fallback accepts it too", () => {
     const e = open();
     expect(e.searchSymbols({ query: "Cache.refresh" })).toContain("Cache.refresh");
+  });
+});
+
+describe("not-found suggestions", () => {
+  it("suggests close names for a typo", () => {
+    const out = open().getSymbol({ name: "serchSymbols" });
+    expect(out).toContain("symbol not found: serchSymbols");
+    expect(out).toContain("did you mean:");
+    expect(out).toContain("src/store.ts:7 function searchSymbols");
+  });
+
+  it("suggests case and qualified-name near misses", () => {
+    const e = open();
+    expect(e.whoCalls({ name: "SEARCHSYMBOLS" })).toContain("function searchSymbols");
+    expect(e.getSymbol({ name: "Store.refesh" })).toContain("method Store.refresh");
+  });
+
+  it("names the file filter and points at the symbol elsewhere", () => {
+    const out = open().getSymbol({ name: "searchSymbols", file: "use.ts" });
+    expect(out).toContain('in files matching "use.ts"');
+    expect(out).toContain("src/store.ts:7 function searchSymbols");
+  });
+
+  it("stays quiet when nothing is close", () => {
+    expect(open().getSymbol({ name: "zzqqxx" })).toBe("symbol not found: zzqqxx");
   });
 });

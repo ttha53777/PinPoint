@@ -110,6 +110,17 @@ export class Queries {
     return this.findByName(name.slice(dot + 1), file, { ...opts, container: name.slice(0, dot) });
   }
 
+  /** Every distinct symbol name with its container (for "did you mean"). */
+  symbolNames(): { name: string; container: string | null }[] {
+    return stmt(this.db, "SELECT DISTINCT name, container FROM nodes WHERE kind != 'file'")
+      .all() as { name: string; container: string | null }[];
+  }
+
+  /** Every indexed file path. */
+  filePaths(): string[] {
+    return (stmt(this.db, "SELECT path FROM files").all() as { path: string }[]).map((r) => r.path);
+  }
+
   /** True if the path is an indexed file. */
   hasFile(path: string): boolean {
     return stmt(this.db, "SELECT 1 FROM files WHERE path = ?").get(path) !== undefined;

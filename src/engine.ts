@@ -122,7 +122,10 @@ export class Engine {
         args.file && `file=${args.file}`,
         args.exported_only && "exported_only",
       ].filter(Boolean);
-      return `no symbols match ${JSON.stringify(args.query)}${filters.length ? ` (${filters.join(" ")})` : ""}`;
+      return this.withSuggestions(
+        `no symbols match ${JSON.stringify(args.query)}${filters.length ? ` (${filters.join(" ")})` : ""}`,
+        args.query
+      );
     }
     const { shown, footer } = truncate(result.rows, limit);
     const lines = shown.map(nodeLine);
@@ -137,26 +140,66 @@ export class Engine {
     return this.queries.findByQualifiedName(name, file);
   }
 
+  private symbolNotFound(name: string, file?: string): string {
+    const scope = file ? ` in files matching ${JSON.stringify(file)}` : "";
+    return this.withSuggestions(`symbol not found: ${name}${scope}`, name);
+  }
+
+  /** Appends up to 5 close symbol names (typos, case, partial names). */
+  private withSuggestions(message: string, input: string): string {
+    const rows = this.suggest(input, 5);
+    if (rows.length === 0) return message;
+    return [message, "did you mean:", ...rows.map((r) => `  ${nodeLine(r)}`)].join("\n");
+  }
+
+  private suggest(input: string, max: number): NodeRow[] {
+    const want = input.toLowerCase();
+    const best = new Map<string, number>();
+    for (const { name, container } of this.queries.symbolNames()) {
+      const qualified = container ? `${container}.${name}` : name;
+      let score = nameDistance(want, name.toLowerCase());
+      if (container) score = Math.min(score, nameDistance(want, qualified.toLowerCase()));
+      if (score < Infinity && score < (best.get(qualified) ?? Infinity)) best.set(qualified, score);
+    }
+    const ranked = [...best].sort((a, b) => a[1] - b[1] || a[0].length - b[0].length);
+    const rows: NodeRow[] = [];
+    const seen = new Set<string>();
+    for (const [qualified] of ranked) {
+      for (const r of this.queries.findByQualifiedName(qualified)) {
+        if (rows.length >= max) return rows;
+        if (seen.has(r.id)) continue;
+        seen.add(r.id);
+        rows.push(r);
+      }
+    }
+    return rows;
+  }
+
   /** Repo-relative, `/`-separated, with `./` and `..` resolved. */
   private relPath(p: string): string {
     const abs = path.isAbsolute(p) ? p : path.resolve(this.repoRoot, p);
     return path.relative(this.repoRoot, abs).split(path.sep).join("/");
   }
 
+  /** Not-found message with up to 5 files whose basename is close. */
   private fileNotIndexed(rel: string): string {
-    const candidates = this.queries.searchSymbols({
-      query: `path:${JSON.stringify(path.basename(rel))}`,
-      kind: "file",
-      limit: 5,
-    });
-    const hint = candidates.rows.map((r) => r.path).join(", ");
+    const want = path.posix.basename(rel).toLowerCase();
+    const hint = this.queries
+      .filePaths()
+      .map((p) => ({ p, d: nameDistance(want, path.posix.basename(p).toLowerCase()) }))
+      .filter((c) => c.d < Infinity)
+      // Same distance: prefer the path sharing more of the requested directory.
+      .sort((a, b) => a.d - b.d || sharedPrefix(b.p, rel) - sharedPrefix(a.p, rel) || a.p.localeCompare(b.p))
+      .slice(0, 5)
+      .map((c) => c.p)
+      .join(", ");
     return `file not indexed: ${rel}${hint ? ` — did you mean: ${hint}` : ""}`;
   }
 
   getSymbol(args: { name: string; file?: string }): string {
     this.ensureFresh();
     const matches = this.resolveSymbol(args.name, args.file);
-    if (matches.length === 0) return `symbol not found: ${args.name}`;
+    if (matches.length === 0) return this.symbolNotFound(args.name, args.file);
     if (matches.length > 1) {
       return [
         `${matches.length} matches for "${args.name}" — pass file (or Container.name) to disambiguate:`,
@@ -194,7 +237,7 @@ export class Engine {
   ): string {
     this.ensureFresh();
     const matches = this.resolveSymbol(args.name, args.file);
-    if (matches.length === 0) return `symbol not found: ${args.name}`;
+    if (matches.length === 0) return this.symbolNotFound(args.name, args.file);
     if (matches.length > 1) {
       return [
         `${matches.length} matches for "${args.name}" — pass file (or Container.name) to disambiguate:`,
@@ -234,7 +277,7 @@ export class Engine {
   findReferences(args: { name: string; file?: string; limit?: number }): string {
     this.ensureFresh();
     const matches = this.resolveSymbol(args.name, args.file);
-    if (matches.length === 0) return `symbol not found: ${args.name}`;
+    if (matches.length === 0) return this.symbolNotFound(args.name, args.file);
     if (matches.length > 1) {
       return [
         `${matches.length} matches for "${args.name}" — pass file (or Container.name) to disambiguate:`,
@@ -527,4 +570,46 @@ const USED_BY: Record<string, string> = {
 function clamp(v: number | undefined, def: number, max: number): number {
   if (v === undefined || Number.isNaN(v)) return def;
   return Math.max(1, Math.min(max, Math.floor(v)));
+}
+
+/**
+ * How close `want` is to a symbol name, both lowercased: 0 for a case-only
+ * difference, then edit distance for typos (up to ~1 per 4 chars), then
+ * substring matches. Infinity when unrelated.
+ */
+function nameDistance(want: string, name: string): number {
+  if (want === name) return 0;
+  const maxEdits = Math.max(1, Math.floor(want.length / 4));
+  if (Math.abs(want.length - name.length) <= maxEdits) {
+    const d = levenshtein(want, name, maxEdits);
+    if (d <= maxEdits) return d;
+  }
+  const shorter = want.length < name.length ? want : name;
+  if (shorter.length >= 4 && (name.includes(want) || want.includes(name))) {
+    return maxEdits + 1 + Math.abs(want.length - name.length) / 100;
+  }
+  return Infinity;
+}
+
+/** Edit distance, giving up (returning > max) once every row exceeds max. */
+function levenshtein(a: string, b: string, max: number): number {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let rowMin = i;
+    for (let j = 1; j <= b.length; j++) {
+      const v = Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+      cur.push(v);
+      rowMin = Math.min(rowMin, v);
+    }
+    if (rowMin > max) return max + 1;
+    prev = cur;
+  }
+  return prev[b.length]!;
+}
+
+function sharedPrefix(a: string, b: string): number {
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  return i;
 }
