@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Engine } from "../src/engine.js";
+import { getMeta, setMeta } from "../src/graph/db.js";
 
 const FIXTURE = path.join(__dirname, "fixtures", "tiny-repo");
 
@@ -77,6 +78,29 @@ describe("incremental refresh", () => {
     const s = engine.refresh();
     expect(s.changed).toBe(1);
     expect(engine.searchSymbols({ query: "EXTRA" })).toContain("const EXTRA");
+  });
+});
+
+describe("interrupted refresh", () => {
+  it("finishes a pending edge repair on the next refresh, even with no file changes", () => {
+    // State left by a refresh that committed its batches but died before repair.
+    engine.db
+      .prepare("UPDATE edges SET dst=NULL WHERE dst_key IS NOT NULL AND dst_key NOT LIKE 'pkg:%'")
+      .run();
+    setMeta(engine.db, "repair_pending", "1");
+    // (Checked in SQL: any tool call would itself run the recovery refresh.)
+    const unresolved = () =>
+      (engine.db.prepare("SELECT COUNT(*) c FROM edges WHERE dst IS NULL AND dst_key LIKE '%#%'").get() as {
+        c: number;
+      }).c;
+    expect(unresolved()).toBeGreaterThan(0);
+
+    const s = engine.refresh();
+    expect(s.added + s.changed + s.deleted).toBe(0);
+    expect(s.resolvedEdges).toBeGreaterThan(0);
+    expect(getMeta(engine.db, "repair_pending")).toBeUndefined();
+    expect(unresolved()).toBe(0);
+    expect(engine.whoCalls({ name: "add" })).toContain("src/main.ts");
   });
 });
 

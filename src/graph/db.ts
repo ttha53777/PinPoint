@@ -81,6 +81,10 @@ export function setMeta(db: Db, key: string, value: string): void {
   ).run(key, value);
 }
 
+export function deleteMeta(db: Db, key: string): void {
+  stmt(db, "DELETE FROM meta WHERE key=?").run(key);
+}
+
 /** Drop all index content (schema migration or forced full rebuild). */
 export function wipe(db: Db): void {
   db.exec(`
