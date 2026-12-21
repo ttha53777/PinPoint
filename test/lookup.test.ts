@@ -68,3 +68,16 @@ describe("file paths", () => {
     expect(out).not.toContain("imported by");
   });
 });
+
+describe("search_symbols filters", () => {
+  it("keeps kind/file/exported_only on the exact-name fallback", () => {
+    const e = open();
+    // FTS finds no *function* named refresh; the fallback must not return methods.
+    const byKind = e.searchSymbols({ query: "refresh", kind: "function" });
+    expect(byKind).toContain("no symbols match");
+    expect(byKind).toContain("kind=function");
+    expect(byKind).not.toMatch(/^src\/store\.ts:2/m);
+    expect(e.searchSymbols({ query: "searchLocal", exported_only: true })).not.toMatch(/^src\/use\.ts/m);
+    expect(e.searchSymbols({ query: "refresh", file: "nothere" })).toContain("no symbols match");
+  });
+});

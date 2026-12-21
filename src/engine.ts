@@ -112,9 +112,17 @@ export class Engine {
       });
     }
     if (result.rows.length === 0) {
-      const exact = this.queries.findByName(args.query);
+      const exact = this.queries.findByName(args.query, args.file, {
+        kind: args.kind,
+        exportedOnly: args.exported_only,
+      });
       if (exact.length > 0) return exact.map(nodeLine).join("\n");
-      return `no symbols match ${JSON.stringify(args.query)}`;
+      const filters = [
+        args.kind && `kind=${args.kind}`,
+        args.file && `file=${args.file}`,
+        args.exported_only && "exported_only",
+      ].filter(Boolean);
+      return `no symbols match ${JSON.stringify(args.query)}${filters.length ? ` (${filters.join(" ")})` : ""}`;
     }
     const { shown, footer } = truncate(result.rows, limit);
     const lines = shown.map(nodeLine);
