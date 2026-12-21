@@ -114,9 +114,13 @@ interface SubProject {
 
 export class TypeScriptAnalyzer implements Analyzer {
   name = "typescript";
-  /** Root project: stays warm across refreshes for fast incremental updates. */
-  private root: Project;
-  private subProjects: SubProject[];
+  /**
+   * Root project: stays warm across refreshes for fast incremental updates.
+   * Built on first use, so restarting against an up-to-date index (every new
+   * agent session) doesn't pay ~2s to load every file in the root tsconfig.
+   */
+  private _root?: Project;
+  private _subProjects?: SubProject[];
   /**
    * At most one sub-project is held at a time, and it is dropped at the end of
    * each refresh. Sub-projects load only the files being analyzed (plus their
@@ -124,23 +128,36 @@ export class TypeScriptAnalyzer implements Analyzer {
    */
   private active?: { sub: SubProject; project: Project };
 
-  constructor(private repoRoot: string) {
-    const tsconfig = path.join(repoRoot, "tsconfig.json");
-    this.root = makeProject(existsSync(tsconfig) ? tsconfig : undefined, true);
-    this.subProjects = fg
+  constructor(private repoRoot: string) {}
+
+  private get root(): Project {
+    if (!this._root) {
+      const tsconfig = path.join(this.repoRoot, "tsconfig.json");
+      const root = makeProject(existsSync(tsconfig) ? tsconfig : undefined, true);
+      // A sub-project's files belong to it even if the root tsconfig includes them.
+      for (const sf of root.getSourceFiles()) {
+        if (this.subProjectOf(this.rel(sf.getFilePath()))) root.removeSourceFile(sf);
+      }
+      this._root = root;
+    }
+    return this._root;
+  }
+
+  private get subProjects(): SubProject[] {
+    this._subProjects ??= fg
       .sync("**/tsconfig.json", {
-        cwd: repoRoot,
+        cwd: this.repoRoot,
         ignore: ["**/node_modules/**", ...DEFAULT_IGNORES],
         followSymbolicLinks: false,
       })
       .filter((p) => p !== "tsconfig.json")
-      .map((p) => ({ dir: p.slice(0, -"tsconfig.json".length), tsconfig: path.join(repoRoot, p) }))
+      .map((p) => ({
+        dir: p.slice(0, -"tsconfig.json".length),
+        tsconfig: path.join(this.repoRoot, p),
+      }))
       // deepest first, so the nearest tsconfig wins
       .sort((a, b) => b.dir.length - a.dir.length);
-    // A sub-project's files belong to it even if the root tsconfig includes them.
-    for (const sf of this.root.getSourceFiles()) {
-      if (this.subProjectOf(this.rel(sf.getFilePath()))) this.root.removeSourceFile(sf);
-    }
+    return this._subProjects;
   }
 
   handles(relPath: string): boolean {
@@ -178,19 +195,22 @@ export class TypeScriptAnalyzer implements Analyzer {
   }
 
   onFilesChanged(changed: string[], added: string[], deleted: string[]): void {
-    // Sub-projects are rebuilt from disk on demand; only the warm root needs syncing.
+    // Sub-projects are rebuilt from disk on demand; only the warm root needs
+    // syncing, and an unloaded root will read current files when it's built.
+    const root = this._root;
+    if (!root) return;
     const inRoot = (p: string) => this.handles(p) && !this.subProjectOf(p);
     for (const p of deleted.filter(inRoot)) {
-      this.root.getSourceFile(this.abs(p))?.forget();
+      root.getSourceFile(this.abs(p))?.forget();
     }
     for (const p of changed.filter(inRoot)) {
-      const sf = this.root.getSourceFile(this.abs(p));
+      const sf = root.getSourceFile(this.abs(p));
       if (sf) sf.refreshFromFileSystemSync();
-      else this.root.addSourceFileAtPathIfExists(this.abs(p));
+      else root.addSourceFileAtPathIfExists(this.abs(p));
     }
     for (const p of added.filter(inRoot)) {
-      if (!this.root.getSourceFile(this.abs(p))) {
-        this.root.addSourceFileAtPathIfExists(this.abs(p));
+      if (!root.getSourceFile(this.abs(p))) {
+        root.addSourceFileAtPathIfExists(this.abs(p));
       }
     }
   }
