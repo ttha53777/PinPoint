@@ -129,6 +129,22 @@ export class Engine {
     return this.queries.findByName(name, file);
   }
 
+  /** Repo-relative, `/`-separated, with `./` and `..` resolved. */
+  private relPath(p: string): string {
+    const abs = path.isAbsolute(p) ? p : path.resolve(this.repoRoot, p);
+    return path.relative(this.repoRoot, abs).split(path.sep).join("/");
+  }
+
+  private fileNotIndexed(rel: string): string {
+    const candidates = this.queries.searchSymbols({
+      query: `path:${JSON.stringify(path.basename(rel))}`,
+      kind: "file",
+      limit: 5,
+    });
+    const hint = candidates.rows.map((r) => r.path).join(", ");
+    return `file not indexed: ${rel}${hint ? ` — did you mean: ${hint}` : ""}`;
+  }
+
   getSymbol(args: { name: string; file?: string }): string {
     this.ensureFresh();
     const matches = this.resolveSymbol(args.name, args.file);
@@ -272,19 +288,9 @@ export class Engine {
 
   fileOutline(args: { path: string }): string {
     this.ensureFresh();
-    const rel = path.isAbsolute(args.path)
-      ? path.relative(this.repoRoot, args.path).split(path.sep).join("/")
-      : args.path;
+    const rel = this.relPath(args.path);
     const nodes = this.queries.fileNodes(rel);
-    if (nodes.length === 0) {
-      const candidates = this.queries.searchSymbols({
-        query: `path:${JSON.stringify(path.basename(rel))}`,
-        kind: "file",
-        limit: 5,
-      });
-      const hint = candidates.rows.map((r) => r.path).join(", ");
-      return `file not indexed: ${rel}${hint ? ` — did you mean: ${hint}` : ""}`;
-    }
+    if (nodes.length === 0) return this.fileNotIndexed(rel);
     const fileNode = nodes.find((n) => n.kind === "file");
     const symbols = nodes.filter((n) => n.kind !== "file");
     const header: string[] = [rel];
@@ -317,9 +323,7 @@ export class Engine {
 
   dependencies(args: { path: string; direction?: "in" | "out" | "both" }): string {
     this.ensureFresh();
-    const rel = path.isAbsolute(args.path)
-      ? path.relative(this.repoRoot, args.path).split(path.sep).join("/")
-      : args.path;
+    const rel = this.relPath(args.path);
     const dir = args.direction ?? "both";
     const { out, inn } = this.queries.fileDependencies(rel);
     const lines: string[] = [`dependencies of ${rel}:`];

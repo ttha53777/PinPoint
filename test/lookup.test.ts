@@ -1,0 +1,64 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Engine } from "../src/engine.js";
+
+let tmp: string;
+let repo: string;
+let dbPath: string;
+const savedConfigEnv = process.env.PINPOINT_CONFIG;
+
+const write = (rel: string, text: string) => {
+  mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+  writeFileSync(path.join(repo, rel), text);
+};
+
+beforeEach(() => {
+  tmp = mkdtempSync(path.join(tmpdir(), "pinpoint-lookup-"));
+  repo = path.join(tmp, "repo");
+  dbPath = path.join(tmp, "index.db");
+  delete process.env.PINPOINT_CONFIG;
+  write("tsconfig.json", JSON.stringify({ compilerOptions: { strict: true, module: "esnext", moduleResolution: "bundler" } }));
+  write(
+    "src/store.ts",
+    [
+      "export class Store {",
+      "  refresh() { return 1; }",
+      "}",
+      "export class Cache {",
+      "  refresh() { return 2; }",
+      "}",
+      "export function searchSymbols() { return 0; }",
+      "",
+    ].join("\n")
+  );
+  write(
+    "src/use.ts",
+    'import { Store } from "./store";\nexport function run() { return new Store().refresh() + searchLocal(); }\nfunction searchLocal() { return 1; }\n'
+  );
+});
+
+afterEach(() => {
+  rmSync(tmp, { recursive: true, force: true });
+  if (savedConfigEnv === undefined) delete process.env.PINPOINT_CONFIG;
+  else process.env.PINPOINT_CONFIG = savedConfigEnv;
+});
+
+const open = () => {
+  const e = Engine.open(repo, { dbPath });
+  e.refresh();
+  return e;
+};
+
+describe("file paths", () => {
+  it("normalizes ./ and .. in get_dependencies and get_file_outline", () => {
+    const e = open();
+    const deps = e.dependencies({ path: "./src/store.ts" });
+    expect(deps).toContain("dependencies of src/store.ts");
+    expect(deps).toContain("src/use.ts");
+    expect(e.dependencies({ path: "src/../src/use.ts", direction: "out" })).toContain("src/store.ts");
+    expect(e.fileOutline({ path: "./src/store.ts" })).toContain("class Store");
+  });
+
+});
