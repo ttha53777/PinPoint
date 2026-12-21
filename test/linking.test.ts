@@ -36,6 +36,62 @@ const open = () => {
   return e;
 };
 
+describe("dependents of an export change", () => {
+  it("re-links an importer when the export it named appears", () => {
+    const e = open();
+    expect(e.whoCalls({ name: "later" })).toContain("not found");
+    write("src/c.ts", "export const x = 1;\nexport function later() { return 2; }\n");
+    const s = e.refresh();
+    expect(s.dependents).toBe(1);
+    expect(e.whoCalls({ name: "later" })).toContain("src/b.ts");
+  });
+
+  it("follows a symbol moved to another file and re-exported, through barrels", () => {
+    const e = open();
+    write("src/d.ts", "export function foo() { return 1; }\n");
+    write("src/a.ts", 'export { foo } from "./d";\n');
+    e.refresh();
+    const callers = e.whoCalls({ name: "foo" });
+    expect(callers).toContain("src/b.ts");
+    expect(callers).toContain("src/viaBarrel.ts");
+    expect(e.checkBoundaries()).not.toContain("broken refs");
+  });
+
+  it("links an import written before the file it names existed", () => {
+    const e = open();
+    write("src/early.ts", 'import { notYet } from "./later-file";\nexport function early() { return notYet(); }\n');
+    e.refresh();
+    write("src/later-file.ts", "export function notYet() { return 3; }\n");
+    e.refresh();
+    expect(e.whoCalls({ name: "notYet" })).toContain("src/early.ts");
+  });
+
+  it("leaves importers alone when an export nobody imports is added", () => {
+    const e = open();
+    write("src/a.ts", "export function foo() { return 1; }\nexport function unused() { return 0; }\n");
+    expect(e.refresh().dependents).toBe(0);
+  });
+
+  it("keeps a removed export's uses as broken refs, and re-links them on undo without re-analysis", () => {
+    const e = open();
+    write("src/a.ts", "export function fooRenamed() { return 1; }\n");
+    expect(e.refresh().dependents).toBe(0);
+    expect(e.checkBoundaries()).toContain("src/a.ts#foo");
+    write("src/a.ts", "export function foo() { return 1; }\n");
+    expect(e.refresh().dependents).toBe(0); // edge repair re-links by "src/a.ts#foo"
+    expect(e.whoCalls({ name: "foo" })).toContain("src/b.ts");
+    expect(e.checkBoundaries()).not.toContain("broken refs");
+  });
+
+  it("leaves importers alone on a body-only edit", () => {
+    const e = open();
+    write("src/a.ts", "export function foo() { return 2; }\n");
+    const s = e.refresh();
+    expect(s.changed).toBe(1);
+    expect(s.dependents).toBe(0);
+  });
+});
+
 describe("object-literal and arrow-property methods", () => {
   beforeEach(() => {
     write(

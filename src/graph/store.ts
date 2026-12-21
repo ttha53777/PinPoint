@@ -201,9 +201,115 @@ export class Store {
     return undefined;
   }
 
+  /**
+   * What other files can see of a file, by exported name: each exported
+   * symbol's kind/container, and each name it re-exports with its source.
+   * `export * from` entries are keyed "*". A change here can change how
+   * importers' references resolve.
+   */
+  exportSurface(fileId: number): Map<string, string> {
+    const out = new Map<string, string[]>();
+    const add = (name: string, entry: string) => out.set(name, [...(out.get(name) ?? []), entry]);
+    const syms = stmt(this.db,
+      "SELECT kind, container, name FROM nodes WHERE file_id=? AND exported=1 AND kind != 'file'"
+    ).all(fileId) as { kind: string; container: string | null; name: string }[];
+    for (const s of syms) add(s.container ?? s.name, `${s.kind}:${s.container ?? ""}.${s.name}`);
+    const reexports = stmt(this.db,
+      "SELECT dst_key, meta FROM edges WHERE src_file_id=? AND kind='exports_from'"
+    ).all(fileId) as { dst_key: string | null; meta: string | null }[];
+    for (const r of reexports) {
+      const names = importNames(r.meta);
+      if (names.length === 0) add("*", `from ${r.dst_key}`);
+      for (const n of names) add(n, `from ${r.dst_key}`);
+    }
+    return new Map([...out].map(([k, v]) => [k, v.sort().join("|")]));
+  }
+
+  /** Files with an import or re-export edge to `path`, and the names each pulls in. */
+  importersOfFile(path: string): { path: string; kind: string; names: string[] }[] {
+    const rows = stmt(this.db,
+      `SELECT f.path AS path, e.kind AS kind, e.meta AS meta FROM edges e JOIN files f ON e.src_file_id = f.id
+       WHERE e.dst_key = ? AND e.kind IN ('imports', 'exports_from')`
+    ).all(`file:${path}`) as { path: string; kind: string; meta: string | null }[];
+    return rows.map((r) => ({ path: r.path, kind: r.kind, names: importNames(r.meta) }));
+  }
+
+  /**
+   * Whether a file's edges for any of `names` may be stale: it has dangling
+   * edges, or no resolved use of a symbol by that name (its imports of the
+   * name resolved nowhere when it was analyzed).
+   */
+  needsRelink(path: string, names: string[]): boolean {
+    const fileId = this.fileId(path);
+    if (fileId === undefined) return false;
+    const dangling = stmt(this.db,
+      "SELECT 1 FROM edges WHERE src_file_id=? AND dst IS NULL AND dst_key IS NOT NULL AND dst_key NOT LIKE 'pkg:%' AND kind != 'imports' AND kind != 'exports_from' LIMIT 1"
+    ).get(fileId);
+    if (dangling) return true;
+    const used = stmt(this.db,
+      `SELECT 1 FROM edges e JOIN nodes n ON e.dst = n.id
+       WHERE e.src_file_id=? AND (n.name=? OR n.container=?) AND e.kind IN ('calls','renders','instantiates','references') LIMIT 1`
+    );
+    return names.some((n) => n.startsWith("* as ") || !used.get(fileId, n, n));
+  }
+
+  /**
+   * Files with a relative import that resolved nowhere (stored as pkg:./x)
+   * but would now resolve to one of `paths` (e.g. the file was just created).
+   */
+  unresolvedRelativeImportersOf(paths: string[]): string[] {
+    if (paths.length === 0) return [];
+    const stripExt = (p: string) => p.replace(/\.(d\.)?[mc]?[jt]sx?$/, "");
+    const targets = new Set<string>();
+    for (const p of paths) {
+      const stem = stripExt(p);
+      targets.add(stem);
+      if (stem.endsWith("/index")) targets.add(stem.slice(0, -"/index".length));
+    }
+    const rows = stmt(this.db,
+      `SELECT DISTINCT f.path AS path, e.dst_key AS key FROM edges e JOIN files f ON e.src_file_id = f.id
+       WHERE e.kind IN ('imports', 'exports_from') AND e.dst_key LIKE 'pkg:.%'`
+    ).all() as { path: string; key: string }[];
+    return rows
+      .filter((r) => {
+        const dir = r.path.includes("/") ? r.path.slice(0, r.path.lastIndexOf("/")) : "";
+        return targets.has(posixJoin(dir, stripExt(r.key.slice(4))));
+      })
+      .map((r) => r.path);
+  }
+
   transaction<T>(fn: () => T): T {
     return this.db.transaction(fn)();
   }
+}
+
+function importNames(meta: string | null): string[] {
+  return meta ? ((JSON.parse(meta) as { names?: string[] }).names ?? []) : [];
+}
+
+/**
+ * Export names that importers may now resolve differently: names that are
+ * new, or now come from a different place (moved and re-exported). Not
+ * removed names (importers' edges dangle, which check_boundaries reports as
+ * broken refs) nor kind changes (edges target "path#name", so edge repair
+ * re-links them).
+ */
+export function changedExports(before: Map<string, string>, after: Map<string, string>): string[] {
+  const sources = (entry: string | undefined) =>
+    (entry ?? "").split("|").filter((x) => x.startsWith("from ")).join("|");
+  return [...after.keys()].filter(
+    (n) => !before.has(n) || sources(before.get(n)) !== sources(after.get(n))
+  );
+}
+
+function posixJoin(dir: string, spec: string): string {
+  const parts = dir ? dir.split("/") : [];
+  for (const seg of spec.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") parts.pop();
+    else parts.push(seg);
+  }
+  return parts.join("/");
 }
 
 export type { NodeRec, EdgeRec };

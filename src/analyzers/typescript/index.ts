@@ -26,6 +26,14 @@ function packageName(spec: string): string {
 }
 
 /**
+ * Bumped when files appear: a lookup that failed before (an import written
+ * before its file) may now succeed, so every project drops its resolution
+ * cache on its next lookup. A counter, not a registry of caches: holding a
+ * cache would hold its host and so its whole Project alive.
+ */
+let resolutionEpoch = 0;
+
+/**
  * Module resolution that only lands inside the repo (plus TYPED_PACKAGES).
  * Other imports that resolve into node_modules are reported as unresolved, so
  * the program never parses third-party typings. The graph discards external
@@ -39,8 +47,13 @@ const repoOnlyResolution: ResolutionHostFactory = (host, getCompilerOptions) => 
     (f) => (host.useCaseSensitiveFileNames ? f : f.toLowerCase()),
     getCompilerOptions()
   );
+  let epoch = resolutionEpoch;
   return {
     resolveModuleNames(moduleNames, containingFile, _reused, redirectedReference, options) {
+      if (epoch !== resolutionEpoch) {
+        cache.clear();
+        epoch = resolutionEpoch;
+      }
       return moduleNames.map((name) => {
         const r = ts.resolveModuleName(
           name,
@@ -199,6 +212,7 @@ export class TypeScriptAnalyzer implements Analyzer {
     // syncing, and an unloaded root will read current files when it's built.
     const root = this._root;
     if (!root) return;
+    if (added.length > 0) resolutionEpoch++;
     const inRoot = (p: string) => this.handles(p) && !this.subProjectOf(p);
     for (const p of deleted.filter(inRoot)) {
       root.getSourceFile(this.abs(p))?.forget();
