@@ -12,6 +12,12 @@ const CONFIG_NAMES = ["pinpoint.config.ts", "pinpoint.config.mts", "pinpoint.con
 export interface LoadedConventions {
   hash: string;
   configPath?: string;
+  /**
+   * Set when a config was named or found but couldn't be used (missing,
+   * throws on load, invalid shape). The repo is then indexed without
+   * conventions, and the tools report this instead of "no config".
+   */
+  error?: string;
   extraFiles: string[];
   exclude: string[];
   boundaries: ConventionConfig["boundaries"];
@@ -34,7 +40,10 @@ export function loadConventions(repoRoot: string): LoadedConventions {
   const configPath = override
     ? path.resolve(override)
     : CONFIG_NAMES.map((n) => path.join(repoRoot, n)).find(existsSync);
-  if (!configPath || !existsSync(configPath)) return { ...NONE, hash: "none" };
+  if (!configPath) return { ...NONE, hash: "none" };
+  if (!existsSync(configPath)) {
+    return failed(configPath, "none", `PINPOINT_CONFIG points at a file that doesn't exist`);
+  }
 
   const hash = createHash("sha1").update(readFileSync(configPath)).digest("hex").slice(0, 12);
   // Running from source (tsx/vitest) this file is load.ts and the sibling is
@@ -54,8 +63,7 @@ export function loadConventions(repoRoot: string): LoadedConventions {
     const mod = jiti(configPath) as { default?: ConventionConfig } | ConventionConfig;
     config = ((mod as { default?: ConventionConfig }).default ?? mod) as ConventionConfig;
   } catch (err) {
-    process.stderr.write(`pinpoint: failed to load ${configPath}: ${String(err)}\n`);
-    return { ...NONE, hash: `error-${hash}` };
+    return failed(configPath, `error-${hash}`, err instanceof Error ? err.message : String(err));
   }
 
   const extraFiles = (config.nodes ?? [])
@@ -75,4 +83,9 @@ export function loadConventions(repoRoot: string): LoadedConventions {
     },
     matchCounts: () => runner?.matchCounts(),
   };
+}
+
+function failed(configPath: string, hash: string, error: string): LoadedConventions {
+  process.stderr.write(`pinpoint: convention config ${configPath} not loaded: ${error}\n`);
+  return { ...NONE, hash, configPath, error };
 }

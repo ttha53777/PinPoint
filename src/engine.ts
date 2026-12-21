@@ -196,6 +196,14 @@ export class Engine {
     return `file not indexed: ${rel}${hint ? ` — did you mean: ${hint}` : ""}`;
   }
 
+  /** Why convention tools can't answer, or undefined if a config is loaded. */
+  private conventionsUnavailable(): string | undefined {
+    const c = this.conventions;
+    if (c.error) return `convention config ${c.configPath} failed to load: ${c.error}`;
+    if (!c.configPath) return "no convention config for this repo (add pinpoint.config.ts)";
+    return undefined;
+  }
+
   getSymbol(args: { name: string; file?: string }): string {
     this.ensureFresh();
     const matches = this.resolveSymbol(args.name, args.file);
@@ -414,9 +422,8 @@ export class Engine {
    */
   domainOverview(args: { domain: string }): string {
     this.ensureFresh();
-    if (!this.conventions.configPath) {
-      return "no convention config for this repo (add pinpoint.config.ts) — try search_symbols or get_dependencies instead";
-    }
+    const unavailable = this.conventionsUnavailable();
+    if (unavailable) return `${unavailable} — try search_symbols or get_dependencies instead`;
     const d = args.domain.toLowerCase();
     const lines: string[] = [`domain ${args.domain}:`];
 
@@ -486,7 +493,10 @@ export class Engine {
         kind: "event_action",
         limit: 10,
       });
-      if (search.rows.length === 0) return `event action not found: ${args.action}`;
+      if (search.rows.length === 0) {
+        const unavailable = this.conventionsUnavailable();
+        return `event action not found: ${args.action}${unavailable ? ` (${unavailable})` : ""}`;
+      }
       return [`no exact match; similar actions:`, ...search.rows.map((r) => `  ${r.name}`)].join(
         "\n"
       );
@@ -529,7 +539,11 @@ export class Engine {
         }
       }
     } else {
-      lines.push("no boundary rules configured (add boundaries to pinpoint.config.ts)");
+      lines.push(
+        this.conventions.error
+          ? `boundary rules not checked: ${this.conventionsUnavailable()}`
+          : "no boundary rules configured (add boundaries to pinpoint.config.ts)"
+      );
     }
     const dangling = this.queries.danglingKeys(10);
     if (dangling.length > 0) {
@@ -550,7 +564,10 @@ export class Engine {
       `dangling edges: ${s.danglingEdges}   low-confidence calls: ${s.lowConfidenceCalls}`,
       `last index: ${s.lastIndex}${r ? `   last refresh: ${r.ms.toFixed(0)}ms (+${r.added} ~${r.changed} -${r.deleted})` : ""}`,
     ];
-    if (this.conventions.configPath) {
+    if (this.conventions.error) {
+      lines.push(`convention config: ${this.conventions.configPath} — FAILED to load, indexed without conventions:`);
+      lines.push(`  ${this.conventions.error.split("\n").join("\n  ")}`);
+    } else if (this.conventions.configPath) {
       lines.push(`convention config: ${this.conventions.configPath}`);
       const matchCounts = this.conventions.matchCounts();
       if (matchCounts) lines.push(`extractor matches: ${matchCounts}`);

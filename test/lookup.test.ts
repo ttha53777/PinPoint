@@ -124,3 +124,26 @@ describe("not-found suggestions", () => {
     expect(open().getSymbol({ name: "zzqqxx" })).toBe("symbol not found: zzqqxx");
   });
 });
+
+describe("convention config errors", () => {
+  it("reports a PINPOINT_CONFIG that doesn't exist", () => {
+    process.env.PINPOINT_CONFIG = path.join(tmp, "missing.config.ts");
+    const e = open();
+    expect(e.stats()).toContain("FAILED to load");
+    expect(e.stats()).toContain("doesn't exist");
+    expect(e.domainOverview({ domain: "x" })).toContain("failed to load");
+    expect(e.domainOverview({ domain: "x" })).not.toContain("add pinpoint.config.ts");
+  });
+
+  it("reports a config that throws on load", () => {
+    write("pinpoint.config.ts", "export default { nodes: [ ;\n");
+    const e = open();
+    expect(e.stats()).toContain("FAILED to load");
+    expect(e.checkBoundaries()).toContain("boundary rules not checked");
+    expect(e.traceEvent({ action: "a.b" })).toContain("failed to load");
+  });
+
+  it("still says 'no config' when there is none", () => {
+    expect(open().domainOverview({ domain: "x" })).toContain("no convention config for this repo");
+  });
+});
