@@ -112,7 +112,7 @@ export class Engine {
       });
     }
     if (result.rows.length === 0) {
-      const exact = this.queries.findByName(args.query, args.file, {
+      const exact = this.queries.findByQualifiedName(args.query, args.file, {
         kind: args.kind,
         exportedOnly: args.exported_only,
       });
@@ -134,7 +134,7 @@ export class Engine {
   private resolveSymbol(name: string, file?: string): NodeRow[] {
     const byId = this.queries.byId(name);
     if (byId) return [byId];
-    return this.queries.findByName(name, file);
+    return this.queries.findByQualifiedName(name, file);
   }
 
   /** Repo-relative, `/`-separated, with `./` and `..` resolved. */
@@ -159,7 +159,7 @@ export class Engine {
     if (matches.length === 0) return `symbol not found: ${args.name}`;
     if (matches.length > 1) {
       return [
-        `${matches.length} matches for "${args.name}" — pass file to disambiguate:`,
+        `${matches.length} matches for "${args.name}" — pass file (or Container.name) to disambiguate:`,
         ...matches.map(nodeLine),
       ].join("\n");
     }
@@ -197,7 +197,7 @@ export class Engine {
     if (matches.length === 0) return `symbol not found: ${args.name}`;
     if (matches.length > 1) {
       return [
-        `${matches.length} matches — pass file to disambiguate:`,
+        `${matches.length} matches for "${args.name}" — pass file (or Container.name) to disambiguate:`,
         ...matches.map(nodeLine),
       ].join("\n");
     }
@@ -237,7 +237,7 @@ export class Engine {
     if (matches.length === 0) return `symbol not found: ${args.name}`;
     if (matches.length > 1) {
       return [
-        `${matches.length} matches for "${args.name}" — pass file to disambiguate:`,
+        `${matches.length} matches for "${args.name}" — pass file (or Container.name) to disambiguate:`,
         ...matches.map(nodeLine),
       ].join("\n");
     }

@@ -60,7 +60,7 @@ export async function startServer(repoPath: string): Promise<void> {
       description:
         "Full card for one symbol: location, signature, doc, caller/callee counts, who calls it, and domain facts (events it emits, models it touches). Use INSTEAD of reading the file when you need to understand what a function is and how it's used.",
       inputSchema: {
-        name: z.string().describe("symbol name or node id"),
+        name: z.string().describe("symbol name, Container.member (e.g. Engine.refresh), or node id"),
         file: z.string().optional().describe("disambiguate when the name exists in multiple files"),
       },
     },
@@ -73,7 +73,7 @@ export async function startServer(repoPath: string): Promise<void> {
       description:
         "Reverse call graph: everything that calls a symbol — including components that render it as JSX ([renders]) and code that constructs it with new ([instantiates]) — with file:line. Use before changing a function's behavior or signature to see the blast radius. '~' prefix marks name-matched (lower confidence) edges. For type/value references too, use find_references.",
       inputSchema: {
-        name: z.string(),
+        name: z.string().describe("symbol name, Container.member (e.g. Engine.refresh), or node id"),
         file: z.string().optional(),
         depth: z.number().optional().describe("traversal depth, default 1, max 4"),
         limit: z.number().optional(),
@@ -88,7 +88,7 @@ export async function startServer(repoPath: string): Promise<void> {
       description:
         "Every use of a symbol, grouped by kind: calls, JSX renders, `new`, and references (type annotations, extends, values passed as callbacks like onClick={save}), each with file:line and the enclosing function, plus files that import it. Use INSTEAD of Grep to find usages of a function, component, class, type, or const before renaming, changing, or deleting it.",
       inputSchema: {
-        name: z.string().describe("symbol name or node id"),
+        name: z.string().describe("symbol name, Container.member (e.g. Engine.refresh), or node id"),
         file: z.string().optional().describe("disambiguate when the name exists in multiple files"),
         limit: z.number().optional().describe("default 50, max 300"),
       },
@@ -102,7 +102,7 @@ export async function startServer(repoPath: string): Promise<void> {
       description:
         "Forward call graph: what a symbol calls, with file:line. Use to understand a function's dependencies without reading its body.",
       inputSchema: {
-        name: z.string(),
+        name: z.string().describe("symbol name, Container.member (e.g. Engine.refresh), or node id"),
         file: z.string().optional(),
         depth: z.number().optional().describe("traversal depth, default 1, max 4"),
         limit: z.number().optional(),

@@ -81,3 +81,20 @@ describe("search_symbols filters", () => {
     expect(e.searchSymbols({ query: "refresh", file: "nothere" })).toContain("no symbols match");
   });
 });
+
+describe("Container.member names", () => {
+  it("resolves the qualified name the tools print", () => {
+    const e = open();
+    expect(e.getSymbol({ name: "refresh" })).toContain("2 matches");
+    const card = e.getSymbol({ name: "Store.refresh" });
+    expect(card).toContain("src/store.ts:2 method Store.refresh");
+    expect(card).not.toContain("Cache");
+    expect(e.whoCalls({ name: "Store.refresh" })).toContain("src/use.ts");
+    expect(e.findReferences({ name: "Cache.refresh" })).toContain("references to src/store.ts:5");
+  });
+
+  it("search_symbols' exact fallback accepts it too", () => {
+    const e = open();
+    expect(e.searchSymbols({ query: "Cache.refresh" })).toContain("Cache.refresh");
+  });
+});

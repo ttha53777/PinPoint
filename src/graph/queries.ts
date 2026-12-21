@@ -66,17 +66,24 @@ export class Queries {
     return { rows: all.slice(0, opts.limit), total: all.length };
   }
 
-  /** Exact-name lookup (fallback when FTS query syntax isn't wanted). */
+  /**
+   * Exact-name lookup (fallback when FTS query syntax isn't wanted). With
+   * `container`, only members of that class/object (`Engine.refresh`).
+   */
   findByName(
     name: string,
     file?: string,
-    opts: { kind?: string; exportedOnly?: boolean } = {}
+    opts: { container?: string; kind?: string; exportedOnly?: boolean } = {}
   ): NodeRow[] {
     let sql = `${NODE_SELECT} WHERE n.name = ? AND n.kind != 'file'`;
     const params: unknown[] = [name];
     if (file) {
       sql += " AND f.path GLOB ?";
       params.push(file.includes("*") ? file : `*${file}*`);
+    }
+    if (opts.container !== undefined) {
+      sql += " AND n.container = ?";
+      params.push(opts.container);
     }
     if (opts.kind) {
       sql += " AND n.kind = ?";
@@ -85,6 +92,22 @@ export class Queries {
     if (opts.exportedOnly) sql += " AND n.exported = 1";
     sql += " ORDER BY n.exported DESC LIMIT 20";
     return stmt(this.db, sql).all(...params) as NodeRow[];
+  }
+
+  /**
+   * Exact name, or `Container.member` as the tools print it. A name with
+   * dots that matches as-is (event actions like `excuse.approved`) wins.
+   */
+  findByQualifiedName(
+    name: string,
+    file?: string,
+    opts: { kind?: string; exportedOnly?: boolean } = {}
+  ): NodeRow[] {
+    const exact = this.findByName(name, file, opts);
+    if (exact.length > 0) return exact;
+    const dot = name.lastIndexOf(".");
+    if (dot <= 0 || dot === name.length - 1) return [];
+    return this.findByName(name.slice(dot + 1), file, { ...opts, container: name.slice(0, dot) });
   }
 
   /** True if the path is an indexed file. */
