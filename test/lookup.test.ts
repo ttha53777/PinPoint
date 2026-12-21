@@ -61,4 +61,10 @@ describe("file paths", () => {
     expect(e.fileOutline({ path: "./src/store.ts" })).toContain("class Store");
   });
 
+  it("reports a missing file instead of 'imported by: nothing'", () => {
+    const e = open();
+    const out = e.dependencies({ path: "src/nope.ts" });
+    expect(out).toContain("file not indexed: src/nope.ts");
+    expect(out).not.toContain("imported by");
+  });
 });

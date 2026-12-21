@@ -324,6 +324,7 @@ export class Engine {
   dependencies(args: { path: string; direction?: "in" | "out" | "both" }): string {
     this.ensureFresh();
     const rel = this.relPath(args.path);
+    if (!this.queries.hasFile(rel)) return this.fileNotIndexed(rel);
     const dir = args.direction ?? "both";
     const { out, inn } = this.queries.fileDependencies(rel);
     const lines: string[] = [`dependencies of ${rel}:`];
@@ -351,7 +352,7 @@ export class Engine {
         lines.push("  imported by: nothing");
       }
     }
-    if (lines.length === 1) lines.push("  (file not found or no dependencies)");
+    if (lines.length === 1) lines.push("  imports: nothing");
     return lines.join("\n");
   }
 

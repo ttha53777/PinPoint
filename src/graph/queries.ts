@@ -78,6 +78,11 @@ export class Queries {
     return stmt(this.db, sql).all(...params) as NodeRow[];
   }
 
+  /** True if the path is an indexed file. */
+  hasFile(path: string): boolean {
+    return stmt(this.db, "SELECT 1 FROM files WHERE path = ?").get(path) !== undefined;
+  }
+
   byId(id: string): NodeRow | undefined {
     return stmt(this.db, `${NODE_SELECT} WHERE n.id = ?`).get(id) as NodeRow | undefined;
   }
