@@ -6,6 +6,7 @@ import { createJiti } from "jiti";
 import type { AnalysisAugmenter } from "../indexer/incremental.js";
 import { ConventionRunner, type SourceFileProvider } from "./run-extractors.js";
 import type { ConventionConfig } from "./types.js";
+import { validateConfig } from "./validate.js";
 
 const CONFIG_NAMES = ["pinpoint.config.ts", "pinpoint.config.mts", "pinpoint.config.js", "pinpoint.config.mjs"];
 
@@ -64,6 +65,10 @@ export function loadConventions(repoRoot: string): LoadedConventions {
     config = ((mod as { default?: ConventionConfig }).default ?? mod) as ConventionConfig;
   } catch (err) {
     return failed(configPath, `error-${hash}`, err instanceof Error ? err.message : String(err));
+  }
+  const problems = validateConfig(config);
+  if (problems.length > 0) {
+    return failed(configPath, `error-${hash}`, `invalid config:\n  ${problems.join("\n  ")}`);
   }
 
   const extraFiles = (config.nodes ?? [])

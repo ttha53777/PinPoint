@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Engine } from "../src/engine.js";
+import { validateConfig } from "../src/config/validate.js";
 
 let tmp: string;
 let repo: string;
@@ -143,7 +144,49 @@ describe("convention config errors", () => {
     expect(e.traceEvent({ action: "a.b" })).toContain("failed to load");
   });
 
+  it("rejects an invalid config shape, naming the entry", () => {
+    write(
+      "pinpoint.config.ts",
+      'export default { nodes: [{ type: "fil", glob: "x" }], boundaries: [{ name: "r", fromGlob: "src/**" }] };\n'
+    );
+    const stats = open().stats();
+    expect(stats).toContain('nodes[0]: unknown type "fil"');
+    expect(stats).toContain("boundaries[0]: missing toGlob");
+  });
+
   it("still says 'no config' when there is none", () => {
     expect(open().domainOverview({ domain: "x" })).toContain("no convention config for this repo");
+  });
+});
+
+describe("validateConfig", () => {
+  it("accepts the example config shapes", () => {
+    expect(
+      validateConfig({
+        nodes: [
+          { type: "file", glob: "a/**", kind: "route", derive: () => null },
+          { type: "export-literal-union", glob: "e.ts", kind: "event_action", typeName: "E" },
+          { type: "prisma-models", schema: "prisma/schema.prisma" },
+        ],
+        edges: [
+          { type: "call", callee: "emit", edgeKind: "emits", dst: { argIndex: 1, literal: true, toNodeKind: "e" } },
+          { type: "member-access", root: "ctx.db", edgeKind: "t", toNodeKind: "m", mapName: (m: string) => m },
+          { type: "call-options-literal", callee: "c", prop: "p", edgeKind: "k", toNodeKind: "n" },
+          { type: "identifier-ref", glob: "a", importFromGlob: "b", edgeKind: "v" },
+        ],
+        boundaries: [{ name: "n", fromGlob: "a", toGlob: "b" }],
+        exclude: ["x/**"],
+      })
+    ).toEqual([]);
+  });
+
+  it("flags wrong field types and nested dst fields", () => {
+    expect(
+      validateConfig({ edges: [{ type: "call", callee: "emit", edgeKind: "emits", dst: { argIndex: "1" } }] })
+    ).toEqual([
+      "edges[0] (call).dst: argIndex must be a number",
+      "edges[0] (call).dst: missing toNodeKind",
+    ]);
+    expect(validateConfig(null)).toHaveLength(1);
   });
 });
