@@ -4,8 +4,10 @@
  * 2: repo-only module resolution, nested tsconfig projects,
  *    renders/instantiates/references edges.
  * 3: node_fts rowid = nodes rowid (FTS rows deleted by file through nodes).
+ * 4: object-literal and arrow-property methods; aliased re-exports record
+ *    the exported name (+ renames).
  */
-export const SCHEMA_VERSION = "3";
+export const SCHEMA_VERSION = "4";
 
 export const DDL = `
 CREATE TABLE IF NOT EXISTS meta (

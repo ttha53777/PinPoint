@@ -29,8 +29,18 @@ export function extractImports(
 
   for (const exp of sf.getExportDeclarations()) {
     if (!exp.getModuleSpecifier()) continue;
-    const names = exp.getNamedExports().map((n) => n.getName());
-    edges.push(importEdge(sf, exp, "exports_from", names, relPath, repoRoot, fileId));
+    // Names as importers of this file see them; `export { a as b }` also
+    // records b → a, so a use of the source's `a` can be followed here.
+    const names: string[] = [];
+    const renames: Record<string, string> = {};
+    for (const n of exp.getNamedExports()) {
+      const alias = n.getAliasNode()?.getText();
+      names.push(alias ?? n.getName());
+      if (alias && alias !== n.getName()) renames[alias] = n.getName();
+    }
+    const edge = importEdge(sf, exp, "exports_from", names, relPath, repoRoot, fileId);
+    if (Object.keys(renames).length > 0) edge.meta = { ...edge.meta, renames };
+    edges.push(edge);
   }
 
   return edges;

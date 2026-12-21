@@ -148,3 +148,39 @@ describe("object-literal and arrow-property methods", () => {
     expect(e.findReferences({ name: "userService" })).toContain("src/use.ts");
   });
 });
+
+describe("imported by, through barrels", () => {
+  it("lists files importing a symbol via named, star, aliased and nested re-exports", () => {
+    write("src/star.ts", 'export * from "./a";\n');
+    write("src/viaStar.ts", 'import { foo } from "./star";\nexport const s = foo;\n');
+    write("src/alias.ts", 'export { foo as bar } from "./a";\n');
+    write("src/viaAlias.ts", 'import { bar } from "./alias";\nexport const t = bar();\n');
+    write("src/outer.ts", 'export * from "./barrel";\n');
+    write("src/viaOuter.ts", 'import { foo } from "./outer";\nexport const u = foo();\n');
+    write("src/other.ts", 'import { x } from "./star";\nexport const v = x;\n');
+    const out = open().findReferences({ name: "foo", file: "src/a.ts" });
+    const importedBy = out.slice(out.indexOf("imported by"));
+    expect(importedBy).toMatch(/directly: .*src\/b\.ts/);
+    expect(importedBy).toContain("via src/barrel.ts (2): src/outer.ts src/viaBarrel.ts"); // barrel of a barrel
+    for (const [file, via] of [
+      ["src/viaBarrel.ts", "src/barrel.ts"],
+      ["src/viaStar.ts", "src/star.ts"],
+      ["src/viaAlias.ts", "src/alias.ts"],
+      ["src/viaOuter.ts", "src/outer.ts"],
+    ]) {
+      expect(importedBy).toMatch(new RegExp(`via ${via} \\(\\d+\\): .*${file}`));
+    }
+    expect(importedBy).not.toContain("src/other.ts"); // imports a different name from the barrel
+    // The usage edges themselves already followed barrels.
+    expect(out).toContain("src/viaAlias.ts:2");
+  });
+
+  it("re-links importers of an aliased re-export when the name appears", () => {
+    write("src/alias.ts", 'export { later as soon } from "./c";\n');
+    write("src/viaAlias.ts", 'import { soon } from "./alias";\nexport const t = soon();\n');
+    const e = open();
+    write("src/c.ts", "export const x = 1;\nexport function later() { return 2; }\n");
+    e.refresh();
+    expect(e.whoCalls({ name: "later" })).toContain("src/viaAlias.ts");
+  });
+});

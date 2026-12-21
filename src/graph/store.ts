@@ -226,12 +226,17 @@ export class Store {
   }
 
   /** Files with an import or re-export edge to `path`, and the names each pulls in. */
-  importersOfFile(path: string): { path: string; kind: string; names: string[] }[] {
+  importersOfFile(path: string): { path: string; kind: string; names: string[]; renames: Record<string, string> }[] {
     const rows = stmt(this.db,
       `SELECT f.path AS path, e.kind AS kind, e.meta AS meta FROM edges e JOIN files f ON e.src_file_id = f.id
        WHERE e.dst_key = ? AND e.kind IN ('imports', 'exports_from')`
     ).all(`file:${path}`) as { path: string; kind: string; meta: string | null }[];
-    return rows.map((r) => ({ path: r.path, kind: r.kind, names: importNames(r.meta) }));
+    return rows.map((r) => ({
+      path: r.path,
+      kind: r.kind,
+      names: importNames(r.meta),
+      renames: r.meta ? ((JSON.parse(r.meta) as { renames?: Record<string, string> }).renames ?? {}) : {},
+    }));
   }
 
   /**

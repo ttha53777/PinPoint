@@ -205,7 +205,7 @@ export class Indexer {
         const star = imp.names.length === 0 || names.has("*");
         const hits = star
           ? names
-          : new Set(imp.names.filter((n) => names.has(n) || n.startsWith("* as ")));
+          : new Set(imp.names.filter((n) => names.has(imp.renames[n] ?? n) || n.startsWith("* as ")));
         if (hits.size === 0) continue;
         // A barrel re-exporting a changed name passes the change on to its
         // importers; its own file-level edge needs nothing.

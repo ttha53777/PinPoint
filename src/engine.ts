@@ -245,8 +245,27 @@ export class Engine {
     }
     if (edges.length > shown) lines.push(`  … +${edges.length - shown} more (raise limit)`);
     if (importers.length) {
-      const { shown: imp, footer } = truncate(importers, 30);
-      lines.push(`  imported by (${importers.length}): ${imp.join(" ")}${footer ? ` ${footer}` : ""}`);
+      // Grouped by the barrel they came through, so the barrel is named once.
+      const groups = new Map<string, string[]>();
+      for (const i of importers) {
+        const key = i.via ? `via ${i.via}` : "directly";
+        groups.set(key, [...(groups.get(key) ?? []), i.path]);
+      }
+      let budget = 30;
+      const show = (paths: string[]) => {
+        if (budget <= 0) return `… ${paths.length} files`;
+        const { shown, footer } = truncate(paths, budget);
+        budget -= shown.length;
+        return `${shown.join(" ")}${footer ? ` ${footer}` : ""}`;
+      };
+      if (groups.size === 1 && groups.has("directly")) {
+        lines.push(`  imported by (${importers.length}): ${show(groups.get("directly")!)}`);
+      } else {
+        lines.push(`  imported by (${importers.length}):`);
+        for (const [key, paths] of groups) {
+          lines.push(`    ${key === "directly" ? key : `${key} (${paths.length})`}: ${show(paths)}`);
+        }
+      }
     }
     return lines.join("\n");
   }

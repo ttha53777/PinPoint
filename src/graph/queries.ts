@@ -140,22 +140,45 @@ export class Queries {
     return this.attachDst(rows);
   }
 
-  /** Files that import `name` from the file at `path` (by import-clause name). */
-  importersOf(path: string, name: string): string[] {
-    const rows = stmt(this.db,
-        `SELECT DISTINCT sf.path AS path, e.meta AS meta FROM edges e
-         JOIN nodes fn ON e.dst = fn.id AND fn.kind = 'file'
-         JOIN files df ON fn.file_id = df.id
-         JOIN files sf ON e.src_file_id = sf.id
-         WHERE df.path = ? AND e.kind IN ('imports', 'exports_from')`
-      )
-      .all(path) as { path: string; meta: string | null }[];
-    return rows
-      .filter((r) => {
-        const names = r.meta ? ((JSON.parse(r.meta) as { names?: string[] }).names ?? []) : [];
-        return names.includes(name);
-      })
-      .map((r) => r.path);
+  /**
+   * Files that import `name` from the file at `path` by import-clause name,
+   * including through barrels that re-export it (`export { name } from`,
+   * `export *`, aliased re-exports), however deep. `via` is the barrel a
+   * file imported it from; barrels themselves are listed as importers.
+   */
+  importersOf(path: string, name: string): { path: string; via?: string }[] {
+    const q = stmt(this.db,
+      `SELECT DISTINCT sf.path AS path, e.kind AS kind, e.meta AS meta FROM edges e
+       JOIN nodes fn ON e.dst = fn.id AND fn.kind = 'file'
+       JOIN files df ON fn.file_id = df.id
+       JOIN files sf ON e.src_file_id = sf.id
+       WHERE df.path = ? AND e.kind IN ('imports', 'exports_from')`
+    );
+    const out = new Map<string, string | undefined>();
+    const seen = new Set<string>();
+    const frontier: { file: string; name: string }[] = [{ file: path, name }];
+    while (frontier.length > 0) {
+      const { file, name: n } = frontier.shift()!;
+      if (seen.has(`${file}#${n}`)) continue;
+      seen.add(`${file}#${n}`);
+      const via = file === path ? undefined : file;
+      for (const r of q.all(file) as { path: string; kind: string; meta: string | null }[]) {
+        const meta = r.meta ? (JSON.parse(r.meta) as { names?: string[]; renames?: Record<string, string> }) : {};
+        const names = meta.names ?? [];
+        if (r.kind === "imports") {
+          if (names.includes(n) && !out.has(r.path)) out.set(r.path, via);
+          continue;
+        }
+        // Re-export: `export *` forwards every name; a named one forwards
+        // `n` under its exported name (b for `export { n as b }`).
+        const forwarded =
+          names.length === 0 ? [n] : names.filter((x) => (meta.renames?.[x] ?? x) === n);
+        if (forwarded.length === 0) continue;
+        if (!out.has(r.path)) out.set(r.path, via);
+        for (const x of forwarded) frontier.push({ file: r.path, name: x });
+      }
+    }
+    return [...out].map(([p, v]) => (v ? { path: p, via: v } : { path: p }));
   }
 
   /**
