@@ -7,6 +7,30 @@ import { DDL, SCHEMA_VERSION } from "./schema.js";
 
 export type Db = Database.Database;
 
+const STMT_CACHE_MAX = 256;
+const stmtCache = new WeakMap<Db, Map<string, Database.Statement>>();
+
+/**
+ * Prepared statement for `sql`, compiled once per connection. Hot paths
+ * (edge repair, per-file inserts, every tool query) would otherwise re-parse
+ * the same SQL thousands of times per refresh. Safe to share because nothing
+ * here leaves a statement mid-iteration, and SQLite re-prepares a cached
+ * statement by itself after wipe() recreates the tables.
+ */
+export function stmt(db: Db, sql: string): Database.Statement {
+  let cache = stmtCache.get(db);
+  if (!cache) stmtCache.set(db, (cache = new Map()));
+  let s = cache.get(sql);
+  if (!s) {
+    // SQL variants are bounded (filter combinations, IN-list sizes); the cap
+    // only guards against a future caller interpolating values into SQL.
+    if (cache.size >= STMT_CACHE_MAX) cache.clear();
+    s = db.prepare(sql);
+    cache.set(sql, s);
+  }
+  return s;
+}
+
 /** Per-repo index location: ~/.pinpoint/<sha1(realpath)>-<basename>/index.db */
 export function indexDbPath(repoRoot: string): string {
   const real = realpathSync(repoRoot);
@@ -44,14 +68,15 @@ export function openDb(dbPath: string, repoRoot: string): Db {
 }
 
 export function getMeta(db: Db, key: string): string | undefined {
-  const row = db.prepare("SELECT value FROM meta WHERE key=?").get(key) as
+  const row = stmt(db, "SELECT value FROM meta WHERE key=?").get(key) as
     | { value: string }
     | undefined;
   return row?.value;
 }
 
 export function setMeta(db: Db, key: string, value: string): void {
-  db.prepare(
+  stmt(
+    db,
     "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
   ).run(key, value);
 }

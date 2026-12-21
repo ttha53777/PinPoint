@@ -1,5 +1,5 @@
 import type { Db } from "./db.js";
-import { getMeta } from "./db.js";
+import { getMeta, stmt } from "./db.js";
 
 export interface NodeRow {
   id: string;
@@ -62,7 +62,7 @@ export class Queries {
     }
     if (opts.exportedOnly) conditions.push("n.exported = 1");
     if (conditions.length) sql += " AND " + conditions.join(" AND ");
-    const all = this.db.prepare(`${sql} ORDER BY rank`).all(...params) as NodeRow[];
+    const all = stmt(this.db, `${sql} ORDER BY rank`).all(...params) as NodeRow[];
     return { rows: all.slice(0, opts.limit), total: all.length };
   }
 
@@ -75,16 +75,15 @@ export class Queries {
       params.push(file.includes("*") ? file : `*${file}*`);
     }
     sql += " ORDER BY n.exported DESC LIMIT 20";
-    return this.db.prepare(sql).all(...params) as NodeRow[];
+    return stmt(this.db, sql).all(...params) as NodeRow[];
   }
 
   byId(id: string): NodeRow | undefined {
-    return this.db.prepare(`${NODE_SELECT} WHERE n.id = ?`).get(id) as NodeRow | undefined;
+    return stmt(this.db, `${NODE_SELECT} WHERE n.id = ?`).get(id) as NodeRow | undefined;
   }
 
   fileNodes(path: string): NodeRow[] {
-    return this.db
-      .prepare(`${NODE_SELECT} WHERE f.path = ? ORDER BY n.start_line`)
+    return stmt(this.db, `${NODE_SELECT} WHERE f.path = ? ORDER BY n.start_line`)
       .all(path) as NodeRow[];
   }
 
@@ -94,8 +93,8 @@ export class Queries {
       ? "SELECT * FROM edges WHERE src = ? AND kind = ?"
       : "SELECT * FROM edges WHERE src = ?";
     const rows = (kind
-      ? this.db.prepare(sql).all(src, kind)
-      : this.db.prepare(sql).all(src)) as EdgeRow[];
+      ? stmt(this.db, sql).all(src, kind)
+      : stmt(this.db, sql).all(src)) as EdgeRow[];
     return this.attachDst(rows);
   }
 
@@ -105,8 +104,8 @@ export class Queries {
       ? "SELECT * FROM edges WHERE dst = ? AND kind = ?"
       : "SELECT * FROM edges WHERE dst = ?";
     const rows = (kind
-      ? this.db.prepare(sql).all(dst, kind)
-      : this.db.prepare(sql).all(dst)) as EdgeRow[];
+      ? stmt(this.db, sql).all(dst, kind)
+      : stmt(this.db, sql).all(dst)) as EdgeRow[];
     return rows.map((r) => ({ ...r, srcNode: this.byId(r.src) }));
   }
 
@@ -117,7 +116,7 @@ export class Queries {
   counts(nodeId: string): { callers: number; callees: number; refs: number } {
     const kinds = CALL_KINDS.map(() => "?").join(",");
     const count = (sql: string, ...params: unknown[]) =>
-      (this.db.prepare(sql).get(...params) as { c: number }).c;
+      (stmt(this.db, sql).get(...params) as { c: number }).c;
     return {
       callers: count(`SELECT COUNT(*) c FROM edges WHERE dst = ? AND kind IN (${kinds})`, nodeId, ...CALL_KINDS),
       callees: count(`SELECT COUNT(*) c FROM edges WHERE src = ? AND kind IN (${kinds})`, nodeId, ...CALL_KINDS),
@@ -128,8 +127,7 @@ export class Queries {
   /** Edges of the given kinds into a node, with their source node. */
   edgesToKinds(dst: string, kinds: readonly string[]): (EdgeRow & { srcNode?: NodeRow })[] {
     const placeholders = kinds.map(() => "?").join(",");
-    const rows = this.db
-      .prepare(`SELECT * FROM edges WHERE dst = ? AND kind IN (${placeholders}) ORDER BY kind, line`)
+    const rows = stmt(this.db, `SELECT * FROM edges WHERE dst = ? AND kind IN (${placeholders}) ORDER BY kind, line`)
       .all(dst, ...kinds) as EdgeRow[];
     return rows.map((r) => ({ ...r, srcNode: this.byId(r.src) }));
   }
@@ -137,16 +135,14 @@ export class Queries {
   /** Edges of the given kinds out of a node, with their target node. */
   edgesFromKinds(src: string, kinds: readonly string[]): (EdgeRow & { dstNode?: NodeRow })[] {
     const placeholders = kinds.map(() => "?").join(",");
-    const rows = this.db
-      .prepare(`SELECT * FROM edges WHERE src = ? AND kind IN (${placeholders}) ORDER BY kind, line`)
+    const rows = stmt(this.db, `SELECT * FROM edges WHERE src = ? AND kind IN (${placeholders}) ORDER BY kind, line`)
       .all(src, ...kinds) as EdgeRow[];
     return this.attachDst(rows);
   }
 
   /** Files that import `name` from the file at `path` (by import-clause name). */
   importersOf(path: string, name: string): string[] {
-    const rows = this.db
-      .prepare(
+    const rows = stmt(this.db,
         `SELECT DISTINCT sf.path AS path, e.meta AS meta FROM edges e
          JOIN nodes fn ON e.dst = fn.id AND fn.kind = 'file'
          JOIN files df ON fn.file_id = df.id
@@ -208,20 +204,17 @@ export class Queries {
     out: (EdgeRow & { dstNode?: NodeRow })[];
     inn: (EdgeRow & { srcNode?: NodeRow })[];
   } {
-    const fileNode = this.db
-      .prepare(
+    const fileNode = stmt(this.db,
         `SELECT n.id FROM nodes n JOIN files f ON n.file_id=f.id WHERE n.kind='file' AND f.path=?`
       )
       .get(path) as { id: string } | undefined;
     if (!fileNode) return { out: [], inn: [] };
     const out = this.attachDst(
-      this.db
-        .prepare("SELECT * FROM edges WHERE src=? AND kind IN ('imports','exports_from')")
+      stmt(this.db, "SELECT * FROM edges WHERE src=? AND kind IN ('imports','exports_from')")
         .all(fileNode.id) as EdgeRow[]
     );
     const inn = (
-      this.db
-        .prepare("SELECT * FROM edges WHERE dst=? AND kind IN ('imports','exports_from')")
+      stmt(this.db, "SELECT * FROM edges WHERE dst=? AND kind IN ('imports','exports_from')")
         .all(fileNode.id) as EdgeRow[]
     ).map((r) => ({ ...r, srcNode: this.byId(r.src) }));
     return { out, inn };
@@ -229,8 +222,7 @@ export class Queries {
 
   /** All resolved import/re-export edges as (srcPath, dstPath, line) triples. */
   importPairs(): { srcPath: string; dstPath: string; line: number | null }[] {
-    return this.db
-      .prepare(
+    return stmt(this.db,
         `SELECT sf.path AS srcPath, df.path AS dstPath, e.line AS line
          FROM edges e
          JOIN files sf ON e.src_file_id = sf.id
@@ -247,8 +239,7 @@ export class Queries {
     kinds: string[]
   ): (EdgeRow & { srcPath: string; srcNode?: NodeRow; dstNode?: NodeRow })[] {
     const placeholders = kinds.map(() => "?").join(",");
-    const rows = this.db
-      .prepare(
+    const rows = stmt(this.db,
         `SELECT e.*, f.path AS srcPath FROM edges e JOIN files f ON e.src_file_id = f.id
          WHERE f.path LIKE ? AND e.kind IN (${placeholders})`
       )
@@ -262,8 +253,7 @@ export class Queries {
 
   /** Top dangling dst_keys (broken refs), most frequent first. */
   danglingKeys(limit: number): { key: string; c: number }[] {
-    return this.db
-      .prepare(
+    return stmt(this.db,
         `SELECT dst_key AS key, COUNT(*) AS c FROM edges
          WHERE dst IS NULL AND dst_key IS NOT NULL AND dst_key NOT LIKE 'pkg:%'
          GROUP BY dst_key ORDER BY c DESC LIMIT ?`
@@ -272,18 +262,15 @@ export class Queries {
   }
 
   nodesByKind(kind: string, limit = 1000): NodeRow[] {
-    return this.db
-      .prepare(`${NODE_SELECT} WHERE n.kind = ? ORDER BY n.name LIMIT ?`)
+    return stmt(this.db, `${NODE_SELECT} WHERE n.kind = ? ORDER BY n.name LIMIT ?`)
       .all(kind, limit) as NodeRow[];
   }
 
   stats(): Record<string, unknown> {
-    const one = (sql: string) => (this.db.prepare(sql).get() as { c: number }).c;
-    const nodeKinds = this.db
-      .prepare("SELECT kind, COUNT(*) c FROM nodes GROUP BY kind ORDER BY c DESC")
+    const one = (sql: string) => (stmt(this.db, sql).get() as { c: number }).c;
+    const nodeKinds = stmt(this.db, "SELECT kind, COUNT(*) c FROM nodes GROUP BY kind ORDER BY c DESC")
       .all() as { kind: string; c: number }[];
-    const edgeKinds = this.db
-      .prepare("SELECT kind, COUNT(*) c FROM edges GROUP BY kind ORDER BY c DESC")
+    const edgeKinds = stmt(this.db, "SELECT kind, COUNT(*) c FROM edges GROUP BY kind ORDER BY c DESC")
       .all() as { kind: string; c: number }[];
     const lastIndex = getMeta(this.db, "last_index");
     return {

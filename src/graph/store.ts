@@ -1,4 +1,4 @@
-import type { Db } from "./db.js";
+import { stmt, type Db } from "./db.js";
 import type { EdgeRec, FileAnalysis, NodeRec } from "../types.js";
 
 export interface FileRow {
@@ -13,20 +13,19 @@ export class Store {
   constructor(readonly db: Db) {}
 
   allFiles(): Map<string, FileRow> {
-    const rows = this.db.prepare("SELECT * FROM files").all() as FileRow[];
+    const rows = stmt(this.db, "SELECT * FROM files").all() as FileRow[];
     return new Map(rows.map((r) => [r.path, r]));
   }
 
   fileId(path: string): number | undefined {
-    const row = this.db.prepare("SELECT id FROM files WHERE path=?").get(path) as
+    const row = stmt(this.db, "SELECT id FROM files WHERE path=?").get(path) as
       | { id: number }
       | undefined;
     return row?.id;
   }
 
   upsertFile(path: string, hash: string, mtimeMs: number, size: number): number {
-    const row = this.db
-      .prepare(
+    const row = stmt(this.db,
         `INSERT INTO files (path, hash, mtime_ms, size, indexed_at) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(path) DO UPDATE SET hash=excluded.hash, mtime_ms=excluded.mtime_ms,
            size=excluded.size, indexed_at=excluded.indexed_at
@@ -38,8 +37,7 @@ export class Store {
 
   /** Update mtime/size without touching index content (mtime drift, same hash). */
   touchFile(path: string, mtimeMs: number, size: number): void {
-    this.db
-      .prepare("UPDATE files SET mtime_ms=?, size=? WHERE path=?")
+    stmt(this.db, "UPDATE files SET mtime_ms=?, size=? WHERE path=?")
       .run(mtimeMs, size, path);
   }
 
@@ -47,7 +45,7 @@ export class Store {
     const id = this.fileId(path);
     if (id === undefined) return;
     this.deleteFts(id);
-    this.db.prepare("DELETE FROM files WHERE id=?").run(id); // CASCADE → nodes, edges
+    stmt(this.db, "DELETE FROM files WHERE id=?").run(id); // CASCADE → nodes, edges
   }
 
   /**
@@ -57,20 +55,19 @@ export class Store {
    * the nodes themselves are deleted.
    */
   private deleteFts(fileId: number): void {
-    this.db
-      .prepare("DELETE FROM node_fts WHERE rowid IN (SELECT rowid FROM nodes WHERE file_id=?)")
+    stmt(this.db, "DELETE FROM node_fts WHERE rowid IN (SELECT rowid FROM nodes WHERE file_id=?)")
       .run(fileId);
   }
 
   /** Remove a file's previous nodes/edges/FTS rows before re-inserting fresh extraction. */
   clearFileContent(fileId: number): void {
     this.deleteFts(fileId);
-    this.db.prepare("DELETE FROM nodes WHERE file_id=?").run(fileId);
-    this.db.prepare("DELETE FROM edges WHERE src_file_id=?").run(fileId);
+    stmt(this.db, "DELETE FROM nodes WHERE file_id=?").run(fileId);
+    stmt(this.db, "DELETE FROM edges WHERE src_file_id=?").run(fileId);
   }
 
   insertAnalysis(fileId: number, analysis: FileAnalysis): void {
-    const insNode = this.db.prepare(
+    const insNode = stmt(this.db,
       `INSERT INTO nodes (id, kind, name, file_id, container, start_line, end_line, exported, signature, doc, meta)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, name=excluded.name, file_id=excluded.file_id,
@@ -78,11 +75,11 @@ export class Store {
          exported=excluded.exported, signature=excluded.signature, doc=excluded.doc, meta=excluded.meta
        RETURNING rowid`
     );
-    const insFts = this.db.prepare(
+    const insFts = stmt(this.db,
       // OR REPLACE: an upsert that moved a node here from another file keeps its rowid.
       "INSERT OR REPLACE INTO node_fts (rowid, node_id, name, signature, doc, path) VALUES (?, ?, ?, ?, ?, ?)"
     );
-    const insEdge = this.db.prepare(
+    const insEdge = stmt(this.db,
       `INSERT INTO edges (src, dst, dst_key, kind, src_file_id, line, confidence, meta)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     );
@@ -127,19 +124,17 @@ export class Store {
    * Runs after each index batch; cheap at this scale thanks to indexes.
    */
   repairEdges(): { resolved: number; dangling: number } {
-    this.db
-      .prepare(
+    stmt(this.db,
         "UPDATE edges SET dst=NULL WHERE dst IS NOT NULL AND dst NOT IN (SELECT id FROM nodes)"
       )
       .run();
 
-    const unresolved = this.db
-      .prepare(
+    const unresolved = stmt(this.db,
         "SELECT DISTINCT dst_key AS key FROM edges WHERE dst IS NULL AND dst_key IS NOT NULL AND dst_key NOT LIKE 'pkg:%'"
       )
       .all() as { key: string }[];
 
-    const setDst = this.db.prepare("UPDATE edges SET dst=? WHERE dst IS NULL AND dst_key=?");
+    const setDst = stmt(this.db, "UPDATE edges SET dst=? WHERE dst IS NULL AND dst_key=?");
     let resolved = 0;
     for (const { key } of unresolved) {
       const id = this.resolveDstKey(key);
@@ -150,12 +145,10 @@ export class Store {
     }
     // Name-fallback edges that still didn't resolve are ambiguous or external —
     // drop them rather than pollute the graph with guesses.
-    this.db
-      .prepare("DELETE FROM edges WHERE dst IS NULL AND confidence='name' AND dst_key LIKE 'name:%'")
+    stmt(this.db, "DELETE FROM edges WHERE dst IS NULL AND confidence='name' AND dst_key LIKE 'name:%'")
       .run();
     const dangling = (
-      this.db
-        .prepare(
+      stmt(this.db,
           "SELECT COUNT(*) AS c FROM edges WHERE dst IS NULL AND dst_key IS NOT NULL AND dst_key NOT LIKE 'pkg:%'"
         )
         .get() as { c: number }
@@ -167,8 +160,7 @@ export class Store {
   resolveDstKey(key: string): string | undefined {
     if (key.startsWith("pkg:")) return undefined;
     if (key.startsWith("file:")) {
-      const row = this.db
-        .prepare(
+      const row = stmt(this.db,
           `SELECT n.id FROM nodes n JOIN files f ON n.file_id=f.id
            WHERE n.kind='file' AND f.path=?`
         )
@@ -182,8 +174,7 @@ export class Store {
       const dot = qualified.lastIndexOf(".");
       const name = dot >= 0 ? qualified.slice(dot + 1) : qualified;
       const container = dot >= 0 ? qualified.slice(0, dot) : undefined;
-      const row = this.db
-        .prepare(
+      const row = stmt(this.db,
           `SELECT n.id FROM nodes n JOIN files f ON n.file_id=f.id
            WHERE f.path=? AND n.name=? AND (? IS NULL OR n.container=?) AND n.kind != 'file'
            ORDER BY n.exported DESC LIMIT 1`
@@ -193,8 +184,7 @@ export class Store {
     }
     if (key.startsWith("name:")) {
       // Fallback by bare name: resolve only when unambiguous among exported symbols.
-      const rows = this.db
-        .prepare(
+      const rows = stmt(this.db,
           "SELECT id FROM nodes WHERE name=? AND exported=1 AND kind NOT IN ('file') LIMIT 2"
         )
         .all(key.slice(5)) as { id: string }[];
@@ -204,8 +194,7 @@ export class Store {
     if (colonIdx > 0) {
       const kind = key.slice(0, colonIdx);
       const name = key.slice(colonIdx + 1);
-      const row = this.db
-        .prepare("SELECT id FROM nodes WHERE kind=? AND name=? LIMIT 1")
+      const row = stmt(this.db, "SELECT id FROM nodes WHERE kind=? AND name=? LIMIT 1")
         .get(kind, name) as { id: string } | undefined;
       return row?.id;
     }
