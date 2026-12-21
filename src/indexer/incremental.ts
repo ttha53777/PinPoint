@@ -91,7 +91,7 @@ export class Indexer {
         if (!scannedFile) continue;
         const hash = diff.hashes.get(p) ?? hashFile(this.repoRoot, p);
         const fileId = this.store.upsertFile(p, hash, scannedFile.mtimeMs, scannedFile.size);
-        this.store.clearFileContent(fileId, p);
+        this.store.clearFileContent(fileId);
         this.store.insertAnalysis(fileId, analysis);
       }
       repair = this.store.repairEdges();

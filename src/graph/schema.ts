@@ -3,8 +3,9 @@
  * mismatch wipes the index, so unchanged files are re-analyzed too.
  * 2: repo-only module resolution, nested tsconfig projects,
  *    renders/instantiates/references edges.
+ * 3: node_fts rowid = nodes rowid (FTS rows deleted by file through nodes).
  */
-export const SCHEMA_VERSION = "2";
+export const SCHEMA_VERSION = "3";
 
 export const DDL = `
 CREATE TABLE IF NOT EXISTS meta (
