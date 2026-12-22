@@ -48,6 +48,9 @@ export interface RefreshSummary {
 export type AnalysisAugmenter = (relPath: string, analysis: FileAnalysis) => void;
 
 export class Indexer {
+  /** {path: hash} of the repo as the analyzers' loaded projects last saw it. */
+  private seen?: Map<string, string>;
+
   constructor(
     private repoRoot: string,
     private store: Store,
@@ -85,9 +88,8 @@ export class Indexer {
       if (!getMeta(this.store.db, SURFACE_CHANGED) && !getMeta(this.store.db, REPAIR_PENDING)) {
         return { added: 0, changed: 0, deleted: 0, reconfigured, dependents: 0, resolvedEdges: 0, danglingEdges: 0, ms: performance.now() - t0 };
       }
-    } else {
-      for (const a of this.analyzers) a.onFilesChanged(diff.changed, diff.added, diff.deleted);
     }
+    this.syncAnalyzers(diff, indexed);
 
     this.store.transaction(() => {
       setMeta(this.store.db, REPAIR_PENDING, "1");
@@ -106,12 +108,17 @@ export class Indexer {
       // imports existed (or before it moved behind a re-export) has no edge,
       // or a dangling one, for it. Edge repair can't fix that: re-analyze
       // those importers.
+      const pending = getMeta(this.store.db, SURFACE_CHANGED);
       dependents = this.dependentsOf(readChanged(this.store.db), diff.added, toAnalyze);
       if (dependents.length > 0) {
         this.analyzeAndWrite(dependents, diff);
         repair = this.store.transaction(() => this.repair());
       }
-      deleteMeta(this.store.db, SURFACE_CHANGED);
+      // Another server may have recorded more changes meanwhile: leave those
+      // for the next refresh.
+      this.store.transaction(() => {
+        if (getMeta(this.store.db, SURFACE_CHANGED) === pending) deleteMeta(this.store.db, SURFACE_CHANGED);
+      });
     } finally {
       for (const a of this.analyzers) a.finishRefresh?.();
     }
@@ -126,6 +133,34 @@ export class Indexer {
       danglingEdges: repair.dangling,
       ms: performance.now() - t0,
     };
+  }
+
+  /**
+   * Bring the analyzers' loaded projects up to date with the disk. Compared
+   * against what they last saw, not against the index: when another server on
+   * the same index got to an edit first, the index already has it but this
+   * process's projects don't, and files analyzed against them would lose
+   * their links to whatever changed.
+   */
+  private syncAnalyzers(diff: DiffResult, indexed: Map<string, { hash: string }>): void {
+    const now = new Map<string, string>();
+    for (const p of diff.scanned.keys()) now.set(p, diff.hashes.get(p) ?? indexed.get(p)!.hash);
+    const before = this.seen;
+    this.seen = now;
+    if (!before) return; // nothing loaded yet: projects will read the current files
+    const changed: string[] = [];
+    const added: string[] = [];
+    for (const [p, hash] of now) {
+      const old = before.get(p);
+      if (old === undefined) added.push(p);
+      else if (old !== hash) changed.push(p);
+    }
+    const deleted = [...before.keys()].filter((p) => !now.has(p));
+    // Loaded projects keep the compiler options they were built with.
+    if ([...changed, ...added, ...deleted].some(isTsconfig)) for (const a of this.analyzers) a.reset?.();
+    if (changed.length + added.length + deleted.length > 0) {
+      for (const a of this.analyzers) a.onFilesChanged(changed, added, deleted);
+    }
   }
 
   /**
