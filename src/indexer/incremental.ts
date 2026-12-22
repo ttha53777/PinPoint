@@ -141,6 +141,7 @@ export class Indexer {
   private analyzeAndWrite(paths: string[], diff: DiffResult): void {
     for (let i = 0; i < paths.length; i += ANALYZE_BATCH) {
       const batch = paths.slice(i, i + ANALYZE_BATCH);
+      for (const a of this.analyzers) a.releaseIfLarge?.();
       const batchResults = new Map<string, FileAnalysis>();
       for (const a of this.analyzers) {
         const mine = batch.filter((p) => a.handles(p) && !batchResults.has(p));

@@ -97,6 +97,41 @@ describe("first edit after a restart", () => {
   });
 });
 
+describe("memory limit", () => {
+  it("builds the same graph when projects are dropped between batches", () => {
+    write("tsconfig.json", tsconfig());
+    write("mobile/tsconfig.json", tsconfig());
+    // Each file calls the next one, so links cross every batch boundary.
+    for (const dir of ["src", "mobile/src"]) {
+      for (let i = 0; i < 130; i++) {
+        write(`${dir}/f${i}.ts`, `import { fn${(i + 1) % 130} as next } from "./f${(i + 1) % 130}";\nexport function fn${i}(): number { return next(); }\n`);
+      }
+    }
+    const build = (name: string, maxHeapBytes?: number) => {
+      const e = Engine.open(repo, { dbPath: path.join(tmp, name) });
+      const analyzer = (e as any).analyzer;
+      if (maxHeapBytes !== undefined) analyzer.maxHeapBytes = maxHeapBytes;
+      const roots = new Set<unknown>();
+      const analyze = analyzer.analyze.bind(analyzer);
+      analyzer.analyze = (paths: string[]) => {
+        const out = analyze(paths);
+        if (analyzer._root) roots.add(analyzer._root);
+        return out;
+      };
+      e.refresh();
+      const edges = e.db.prepare("SELECT src, dst, dst_key, kind, line FROM edges ORDER BY 1, 3, 4, 5").all();
+      e.db.close();
+      return { edges, roots: roots.size };
+    };
+    const kept = build("kept.db", Infinity);
+    const dropped = build("dropped.db", 0);
+    expect(kept.roots).toBe(1);
+    expect(dropped.roots).toBeGreaterThan(1);
+    expect(kept.edges.length).toBeGreaterThanOrEqual(520);
+    expect(dropped.edges).toEqual(kept.edges);
+  });
+});
+
 describe("several servers on one index", () => {
   it("waits for another process that is writing to the new database", async () => {
     const sqlite = createRequire(import.meta.url).resolve("better-sqlite3");

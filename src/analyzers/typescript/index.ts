@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import fg from "fast-glob";
 import path from "node:path";
+import { getHeapStatistics } from "node:v8";
 import { Project, ScriptTarget, ts, type ResolutionHostFactory } from "ts-morph";
 import type { Analyzer, FileAnalysis } from "../../types.js";
 import { extractCalls } from "./calls.js";
@@ -13,6 +14,13 @@ import { extractSymbols } from "./symbols.js";
 import { DEFAULT_IGNORES } from "../../indexer/scan.js";
 
 const EXT = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+
+/**
+ * Share of Node's heap limit above which loaded projects are dropped between
+ * batches. The rest is headroom for one batch: its files, their imports and
+ * the types they need.
+ */
+const MAX_HEAP_SHARE = 0.6;
 
 /**
  * Packages whose typings are still loaded. React's types flow through nearly
@@ -175,7 +183,10 @@ export class TypeScriptAnalyzer implements Analyzer {
    */
   private active?: { sub: SubProject; project: Project };
 
-  constructor(private repoRoot: string) {}
+  constructor(
+    private repoRoot: string,
+    private maxHeapBytes = getHeapStatistics().heap_size_limit * MAX_HEAP_SHARE
+  ) {}
 
   private get root(): Project {
     if (!this._root) {
@@ -321,6 +332,17 @@ export class TypeScriptAnalyzer implements Analyzer {
   reset(): void {
     this._root = undefined;
     this._subProjects = undefined;
+    this.active = undefined;
+  }
+
+  /**
+   * A project only grows as files are analyzed, so indexing a large repo ran
+   * out of memory. Dropping it costs re-parsing the imports the remaining
+   * batches share; a repo that fits never pays that.
+   */
+  releaseIfLarge(): void {
+    if (process.memoryUsage().heapUsed <= this.maxHeapBytes) return;
+    this._root = undefined;
     this.active = undefined;
   }
 

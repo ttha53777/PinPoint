@@ -56,6 +56,8 @@ export interface Analyzer {
   reset?(): void;
   /** Called once a refresh has been written; drop anything only that refresh needed. */
   finishRefresh?(): void;
+  /** Called before each batch: free loaded projects if the process is short of heap. */
+  releaseIfLarge?(): void;
 }
 
 export interface ScannedFile {
