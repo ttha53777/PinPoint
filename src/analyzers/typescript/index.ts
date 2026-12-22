@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import fg from "fast-glob";
 import path from "node:path";
 import { Project, ScriptTarget, ts, type ResolutionHostFactory } from "ts-morph";
@@ -79,10 +79,11 @@ const repoOnlyResolution: ResolutionHostFactory = (host, getCompilerOptions) => 
   };
 };
 
-function makeProject(tsconfig: string | undefined, addFilesFromTsConfig: boolean): Project {
+/** A project with a tsconfig's options and none of its files. */
+function makeProject(tsconfig: string | undefined): Project {
   if (tsconfig) {
     try {
-      return tsconfigProject(tsconfig, addFilesFromTsConfig);
+      return tsconfigProject(tsconfig);
     } catch (err) {
       // e.g. `extends: "expo/tsconfig.base"` before npm install. Index with
       // defaults rather than fail the whole refresh.
@@ -104,10 +105,10 @@ function makeProject(tsconfig: string | undefined, addFilesFromTsConfig: boolean
   });
 }
 
-function tsconfigProject(tsconfig: string, addFilesFromTsConfig: boolean): Project {
+function tsconfigProject(tsconfig: string): Project {
   const project = new Project({
     tsConfigFilePath: tsconfig,
-    skipAddingFilesFromTsConfig: !addFilesFromTsConfig,
+    skipAddingFilesFromTsConfig: true,
     resolutionHost: repoOnlyResolution,
     // allowJs: .js/.mjs files are indexed whatever the tsconfig says, and the
     // checker only binds them when JS is allowed.
@@ -120,6 +121,30 @@ function tsconfigProject(tsconfig: string, addFilesFromTsConfig: boolean): Proje
     project.compilerOptions.set({ jsx: ts.JsxEmit.Preserve });
   }
   return project;
+}
+
+/**
+ * The tsconfig's files that can declare globals: .d.ts, `declare global`, and
+ * scripts (no top-level import/export). Nothing imports these, so they must be
+ * loaded up front; every other file is reached through imports.
+ */
+function globalFiles(tsconfig: string): string[] {
+  const parsed = ts.getParsedCommandLineOfConfigFile(
+    tsconfig,
+    { allowJs: true },
+    { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => {} }
+  );
+  return (parsed?.fileNames ?? []).filter((f) => {
+    if (f.includes("/node_modules/")) return false;
+    if (f.endsWith(".d.ts")) return true;
+    if (!EXT.test(f)) return false;
+    try {
+      const text = readFileSync(f, "utf8");
+      return /\bdeclare\s+global\b/.test(text) || !/^\s*(import|export)\b/m.test(text);
+    } catch {
+      return false; // raced with deletion
+    }
+  });
 }
 
 /**
@@ -137,8 +162,9 @@ export class TypeScriptAnalyzer implements Analyzer {
   name = "typescript";
   /**
    * Root project: stays warm across refreshes for fast incremental updates.
-   * Built on first use, so restarting against an up-to-date index (every new
-   * agent session) doesn't pay ~2s to load every file in the root tsconfig.
+   * Built on first use, and holds only the files analyzed so far plus what
+   * they import (and files declaring globals), not everything the tsconfig
+   * includes: loading it all cost ~2s and ~350MB on the first edit of a session.
    */
   private _root?: Project;
   private _subProjects?: SubProject[];
@@ -154,10 +180,11 @@ export class TypeScriptAnalyzer implements Analyzer {
   private get root(): Project {
     if (!this._root) {
       const tsconfig = path.join(this.repoRoot, "tsconfig.json");
-      const root = makeProject(existsSync(tsconfig) ? tsconfig : undefined, true);
-      // A sub-project's files belong to it even if the root tsconfig includes them.
-      for (const sf of root.getSourceFiles()) {
-        if (this.subProjectOf(this.rel(sf.getFilePath()))) root.removeSourceFile(sf);
+      const hasConfig = existsSync(tsconfig);
+      const root = makeProject(hasConfig ? tsconfig : undefined);
+      for (const f of hasConfig ? globalFiles(tsconfig) : []) {
+        // A sub-project's files belong to it even if the root tsconfig includes them.
+        if (!this.subProjectOf(this.rel(f))) root.addSourceFileAtPathIfExists(f);
       }
       this._root = root;
     }
@@ -202,7 +229,7 @@ export class TypeScriptAnalyzer implements Analyzer {
     const sub = this.subProjectOf(relPath);
     if (!sub) return this.root;
     if (this.active?.sub !== sub) {
-      this.active = { sub, project: makeProject(sub.tsconfig, false) };
+      this.active = { sub, project: makeProject(sub.tsconfig) };
     }
     return this.active.project;
   }

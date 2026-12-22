@@ -52,6 +52,51 @@ describe("tsconfig without jsx", () => {
   }
 });
 
+describe("first edit after a restart", () => {
+  // Source files the root project's TypeScript program holds.
+  const loaded = (e: Engine): string[] =>
+    (e as any).analyzer._root
+      .getProgram()
+      .compilerObject.getSourceFiles()
+      .map((f: { fileName: string }) => path.basename(f.fileName));
+
+  it("loads the edited file and its imports, not the whole project", () => {
+    write("tsconfig.json", tsconfig());
+    write("src/dep.ts", "export function dep() { return 1; }\n");
+    write("src/main.ts", 'import { dep } from "./dep";\nexport function main() { return dep(); }\n');
+    write("src/unrelated.ts", "export const unrelated = 1;\n");
+    open().db.close();
+    const e = open();
+    write("src/main.ts", 'import { dep } from "./dep";\nexport function main2() { return dep(); }\n');
+    e.refresh();
+    expect(e.whoCalls({ name: "dep" })).toContain("main2");
+    const files = loaded(e);
+    expect(files).toContain("dep.ts");
+    expect(files).not.toContain("unrelated.ts");
+  });
+
+  it("still sees globals from files nothing imports", () => {
+    write("tsconfig.json", tsconfig());
+    write("src/api.ts", "export class Api { ping() { return 1; } }\n");
+    write("src/global.d.ts", 'declare const viaDts: import("./api").Api;\n');
+    write("src/augment.ts", 'import type { Api } from "./api";\ndeclare global { var viaAugment: Api; }\nexport {};\n');
+    write("src/script.js", "function viaScript() { return 1; }\n");
+    write("src/a.ts", "export function a() { return 0; }\n");
+    write("src/b.ts", "export function b() { return 0; }\n");
+    write("src/c.ts", "export function c() { return 0; }\n");
+    open().db.close();
+    const e = open();
+    write("src/a.ts", "export function a() { return viaDts.ping(); }\n");
+    write("src/b.ts", "export function b() { return viaAugment.ping(); }\n");
+    write("src/c.ts", "export function c() { return viaScript(); }\n");
+    e.refresh();
+    const callers = e.whoCalls({ name: "Api.ping" });
+    expect(callers).toContain("src/a.ts");
+    expect(callers).toContain("src/b.ts");
+    expect(e.whoCalls({ name: "viaScript" })).toContain("src/c.ts");
+  });
+});
+
 describe("several servers on one index", () => {
   it("waits for another process that is writing to the new database", async () => {
     const sqlite = createRequire(import.meta.url).resolve("better-sqlite3");
