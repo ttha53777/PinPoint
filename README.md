@@ -12,7 +12,7 @@ callers of validateConfig (depth 2):
     src/engine.ts:56 method Engine.open (repoRoot: string, opts: EngineOptions) => Engine exported
 ```
 
-On a 1,700-file Next.js + Expo repo, answers to five structural questions used **11x to 79x fewer tokens** than reading the relevant files in full (estimated at 4 characters per token).
+On a 1,700-file Next.js + Expo repo, answers to five structural questions used a **median of 48x fewer tokens** than reading the relevant files in full (estimated at 4 characters per token).
 
 ## Use cases
 
