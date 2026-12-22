@@ -1,86 +1,72 @@
 # PinPoint
 
-A semantic knowledge-graph MCP server for any codebase. PinPoint indexes a repo into a queryable graph (SQLite + FTS5) so AI coding agents answer structural questions — *who calls this? what's in this file? what handles this event?* — in a few hundred tokens instead of reading raw files. Measured median token reduction on a real ~100K LOC Next.js app: **24x**.
+[![CI](https://github.com/ttha53777/PinPoint/actions/workflows/ci.yml/badge.svg)](https://github.com/ttha53777/PinPoint/actions/workflows/ci.yml)
 
-## How it works
+PinPoint is an MCP server that gives AI coding agents a compiler-accurate map of a TypeScript/JavaScript codebase. It indexes symbols, calls, and imports into a local SQLite graph, so an agent can ask *who calls this?* and get `file:line` answers instead of grepping and reading whole files.
 
-- **Generic core** (zero config): a TypeScript/JavaScript analyzer built on ts-morph loads the target repo's own `tsconfig.json` (path aliases like `@/*` resolve automatically) and extracts files, symbols (with compact signatures + first JSDoc line), and compiler-resolved usage edges into a per-repo SQLite database at `~/.pinpoint/<hash>-<name>/index.db`. Edge kinds: `imports`, `calls`, `renders` (`<Foo />`), `instantiates` (`new Foo()`), and `references` (type annotations, `extends`, values passed as callbacks like `onClick={save}`).
-- **Nested projects**: a directory with its own `tsconfig.json` (an Expo app, a monorepo package) is analyzed with its own compiler options and aliases, so `~/…` in `mobile/` resolves against `mobile/tsconfig.json`, not the root's.
-- **Repo-only types**: third-party typings in `node_modules` are never loaded (except React's, which flow through every component). The graph only links repo declarations, and skipping the rest halves memory: a 250K LOC Next.js + Expo repo indexes in ~27s within Node's default heap. Method calls on third-party objects (`browser.close()`) are dropped rather than guessed.
-- **Convention layer** (optional): a `pinpoint.config.ts` in the target repo promotes its domain patterns — routes, services, event emits/handlers, DB-model usage, permission gates — to first-class graph nodes and edges, using a closed set of declarative extractors. See `examples/pinpoint.config.figurints.ts`.
-- **Always fresh**: every tool call runs a lazy incremental check (mtime/size fast path → content hash → reindex only changed files → repair cross-file edges). Zero-change check is ~35ms; editing a few files usually costs <500ms (1–3s for the first edit of a session); no daemon, no manual reindexing.
-- **Never blocks the client**: `serve` indexes in a worker thread. A tool call that can't be answered within 10s (the first index of a large repo) returns progress instead (*"600 of 1707 files done"*). Finished files are kept if the server stops midway.
+```
+$ pinpoint query who_calls validateConfig depth=2
+callers of validateConfig (depth 2):
+  src/config/load.ts:37 function loadConventions (repoRoot: string) => LoadedConventions exported
+  test/lookup.test.ts file test/lookup.test.ts
+    src/engine.ts:56 method Engine.open (repoRoot: string, opts: EngineOptions) => Engine exported
+```
+
+On a 1,700-file Next.js + Expo repo, answers to five structural questions used **11x to 79x fewer tokens** than reading the relevant files in full (estimated at 4 characters per token).
+
+## Use cases
+
+| You want to… | Tool |
+|---|---|
+| Find where something is defined, by name or concept | `search_symbols` |
+| Understand a function without opening its file | `get_symbol`, `what_calls` |
+| See what a signature or behavior change could break | `who_calls` (up to 4 levels deep) |
+| Rename or delete a symbol safely | `find_references` (calls, JSX renders, `new`, types, callbacks, importers) |
+| Move or split a file | `get_dependencies` |
+| Skim a large file | `get_file_outline` |
+| Get oriented in an unfamiliar feature area | `get_domain_overview`* |
+| Follow an event from its emitters to its handlers | `trace_event`* |
+| Catch imports that break architecture rules | `check_boundaries`* |
+| Check index health | `get_stats` |
+
+\* Needs a [convention config](#convention-config). Everything else works with no configuration.
 
 ## Setup
 
+Requires Node.js 20 or later.
+
 ```sh
+git clone https://github.com/ttha53777/PinPoint.git && cd PinPoint
 npm install && npm run build
-node dist/cli.js init /path/to/repo      # or `pinpoint init` from inside the repo
+node dist/cli.js init /path/to/your/repo
 ```
 
-`init` adds PinPoint to the repo's `.mcp.json` (merging with servers already there) and appends a hint to its CLAUDE.md telling agents to prefer the pinpoint tools over Read/Grep (`--no-claude-md` skips that). It's safe to rerun. The entry it writes looks like:
+`init` registers PinPoint in the repo's `.mcp.json` and adds a note to its `CLAUDE.md` telling agents to prefer these tools over Read and Grep (skip that with `--no-claude-md`). It keeps existing entries and is safe to rerun.
 
-```json
-{
-  "mcpServers": {
-    "pinpoint": {
-      "command": "/absolute/path/to/node",
-      "args": ["/Users/thalhat/PinPoint/dist/cli.js", "serve", "."]
-    }
-  }
-}
-```
+Run `init` with the same Node.js version you installed with, because the SQLite module is native. If you later see *"can't load the SQLite module"*, run `npm rebuild better-sqlite3` or rerun `init` with the original version.
 
-`command` is the absolute path of the Node that ran `init`, not bare `node`: the SQLite module is native and only loads under the Node.js version it was built with, so the server must not depend on which `node` comes first on PATH. Run `init` with the same Node you ran `npm install` with.
+## How it works
 
-**Troubleshooting:** if the tools answer *"can't load the SQLite module: it was built for Node.js X"*, either run `npm rebuild better-sqlite3` here with the Node you want to use, or rerun `init` with the Node it was built for. A server that can't start still answers every tool call with the reason, so the agent sees it.
-
-## Tools
-
-| Tool | Answers |
-|---|---|
-| `search_symbols` | where is X defined? (FTS over names/signatures/docs/paths, kind/file filters) |
-| `get_symbol` | what is X? (signature, doc, callers, events emitted, models touched) |
-| `who_calls` / `what_calls` | call graph in/out (calls, JSX renders, `new`), depth 1–4, `~` marks name-matched edges |
-| `find_references` | every use of a symbol, grouped by calls / renders / instantiates / references, plus importing files |
-| `get_file_outline` | file skeleton: one line per symbol + imports |
-| `get_dependencies` | imports in/out of a file, incl. external packages |
-| `get_domain_overview` | one-screen map of a feature area (routes, services, events, models)* |
-| `trace_event` | event action → declaration, every emitter, every handler* |
-| `check_boundaries` | architecture-rule violations over the import graph* |
-| `get_stats` | index health, extractor match counts |
-
-\* needs a `pinpoint.config.ts` in the target repo.
-
-## CLI
-
-```sh
-pinpoint init [repo] [--no-claude-md]          # register in .mcp.json (+ CLAUDE.md hint)
-pinpoint index [repo] [--full]                 # build / force-rebuild the index
-pinpoint query [repo] <tool> [value] [k=v…]    # run any tool from the shell
-pinpoint stats [repo]
-pinpoint serve [repo]                          # MCP server on stdio
-pinpoint --help | --version
-```
-
-`repo` defaults to the current directory. A bare value fills the tool's main parameter, so `pinpoint query get_symbol Engine.refresh` is `name=Engine.refresh`, and `pinpoint query search_symbols attendance record kind=function` searches for both words. Unknown parameters and non-numeric numbers are rejected with the accepted list (exit code 2); `--help` lists each tool's parameters.
-
-`PINPOINT_HOME` moves the index store; `PINPOINT_CONFIG` points at a convention config outside the target repo. `PINPOINT_REFRESH_DEBOUNCE_MS` (default 1000, `0` to disable) lets `serve` reuse an index refresh for tool calls made within that many ms of the last one.
+- **Compiler-resolved edges.** ts-morph resolves symbols using each project's own `tsconfig.json`, including path aliases and nested projects in a monorepo. Edges are typed as `imports`, `calls`, `renders`, `instantiates`, or `references`. Any edge matched only by name is marked `~`.
+- **Repo-only scope.** Apart from React's types, `node_modules` typings aren't loaded, which keeps memory within Node's default heap. The repo above takes about 27s to index from scratch.
+- **Incremental refresh.** Each tool call checks for changes by mtime and size, then by content hash. It reindexes the changed files and repairs the edges that cross into them, with no daemon or manual reindexing.
+- **Non-blocking server.** Indexing runs in a worker thread. If an answer takes longer than 10s, as on a large repo's first index, the call returns progress instead. Finished files are kept if the server stops.
+- **Local storage.** Each repo gets its own SQLite + FTS5 database under `~/.pinpoint/`.
 
 ## Convention config
+
+Add a `pinpoint.config.ts` to the target repo to make its own concepts, such as routes, events, and database models, part of the graph:
 
 ```ts
 import { defineConfig } from "pinpoint/config";
 
 export default defineConfig({
   nodes: [
-    { type: "file", glob: "app/api/**/route.ts", kind: "route", derive: (p, f) => /* name from path */ },
     { type: "export-literal-union", glob: "lib/events/actions.ts", kind: "event_action", typeName: "EventMetadata" },
     { type: "prisma-models", schema: "prisma/schema.prisma" },
   ],
   edges: [
     { type: "call", callee: "emit", edgeKind: "emits", dst: { argIndex: 1, literal: true, toNodeKind: "event_action" } },
-    { type: "member-access", root: "ctx.db", edgeKind: "touches_model", toNodeKind: "prisma_model" },
   ],
   boundaries: [
     { name: "services must not import other services", fromGlob: "lib/services/**", toGlob: "lib/services/**" },
@@ -88,14 +74,31 @@ export default defineConfig({
 });
 ```
 
-Extractor kinds: `file`, `export-literal-union` (type-alias unions, interface keys, const object/array registries), `prisma-models`, `call`, `call-options-literal`, `member-access`, `identifier-ref`. Configs are loaded via jiti — no build step.
+Extractors are declarative and need no build step. See the [full example](examples/pinpoint.config.figurints.ts) and the [config types](src/config/types.ts).
+
+## CLI
+
+`repo` defaults to the current directory. To get a `pinpoint` command, run `npm link` in this repo, or use `node dist/cli.js`.
+
+```sh
+pinpoint init [repo] [--no-claude-md]          # register with a repo
+pinpoint index [repo] [--full]                 # build or force-rebuild the index
+pinpoint query [repo] <tool> [value] [k=v…]    # run any tool from the shell
+pinpoint stats [repo]                          # index health
+pinpoint serve [repo]                          # MCP server on stdio
+```
+
+| Variable | Purpose |
+|---|---|
+| `PINPOINT_HOME` | Where indexes are stored (default `~/.pinpoint`) |
+| `PINPOINT_CONFIG` | Path to a convention config outside the target repo |
+| `PINPOINT_REFRESH_DEBOUNCE_MS` | How long `serve` reuses a refresh (default `1000`, `0` disables) |
 
 ## Development
 
 ```sh
-npm test                    # fixture tests
-FIGURINTS=1 npm test        # + integration test against /Users/thalhat/figurints
-npx tsx scripts/measure-tokens.ts   # token-savings measurement
+npm test                                         # fixture tests
+npx tsx scripts/measure-tokens.ts /path/to/repo  # token comparison; edit its cases to suit the repo
 ```
 
-Architecture: `src/indexer` (scan/diff/incremental orchestration) → `src/analyzers/typescript` (ts-morph extraction) + `src/config` (convention extractors) → `src/graph` (SQLite store/queries) → `src/engine.ts` (tool implementations) → `src/engine-worker.ts` (runs the engine off the main thread) ← `src/engine-client.ts` ← `src/server.ts` (MCP stdio); `src/cli.ts` uses the engine directly. Additional languages can be added by implementing the `Analyzer` interface in `src/types.ts`.
+`src/indexer` detects changes, `src/analyzers` and `src/config` extract the graph, `src/graph` stores it, and `src/engine.ts` implements the tools. `src/server.ts` exposes them over MCP through a worker thread. To support another language, implement the `Analyzer` interface in `src/types.ts`.
