@@ -193,3 +193,22 @@ describe("domain overview", () => {
     expect(out).not.toContain("other");
   });
 });
+
+describe("search limit", () => {
+  it("shows the best matches and counts the rest, with and without filters", () => {
+    write("tsconfig.json", tsconfig());
+    const fns = (n: number, prefix: string) =>
+      Array.from({ length: n }, (_, i) => `export function item${prefix}${i}() {}\n`).join("");
+    write("src/a.ts", fns(12, "A"));
+    write("lib/b.ts", `${fns(8, "B")}export type itemT = string;\nfunction itemHidden() {}\n`);
+    const e = open();
+    const search = (args: object) => e.searchSymbols({ query: "item*", ...args }).split("\n");
+    const all = search({ limit: 100 });
+    expect(all).toHaveLength(22);
+    expect(search({ limit: 5 })).toEqual([...all.slice(0, 5), "… +17 more (refine query)"]);
+    expect(search({ limit: 5, kind: "function" }).at(-1)).toBe("… +16 more (refine query)");
+    expect(search({ limit: 5, file: "lib/" }).at(-1)).toBe("… +5 more (refine query)");
+    expect(search({ limit: 5, file: "lib/", exported_only: true }).at(-1)).toBe("… +4 more (refine query)");
+    expect(search({ limit: 22 })).toEqual(all); // exactly full: nothing more
+  });
+});

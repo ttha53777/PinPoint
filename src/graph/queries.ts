@@ -49,9 +49,8 @@ export class Queries {
     exportedOnly?: boolean;
     limit: number;
   }): { rows: NodeRow[]; total: number } {
-    const conditions: string[] = [];
+    const conditions = ["node_fts MATCH ?"];
     const params: unknown[] = [opts.query];
-    let sql = `${NODE_SELECT} JOIN node_fts ft ON ft.node_id = n.id WHERE node_fts MATCH ?`;
     if (opts.kind) {
       conditions.push("n.kind = ?");
       params.push(opts.kind);
@@ -61,9 +60,18 @@ export class Queries {
       params.push(opts.file.includes("*") ? opts.file : `*${opts.file}*`);
     }
     if (opts.exportedOnly) conditions.push("n.exported = 1");
-    if (conditions.length) sql += " AND " + conditions.join(" AND ");
-    const all = stmt(this.db, `${sql} ORDER BY rank`).all(...params) as NodeRow[];
-    return { rows: all.slice(0, opts.limit), total: all.length };
+    const where = `WHERE ${conditions.join(" AND ")}`;
+    // FTS rows share their node's rowid. Rank first and load only the rows
+    // shown: a broad query matches most of the index.
+    const joins =
+      conditions.length > 1 ? "JOIN nodes n ON n.rowid = ft.rowid JOIN files f ON n.file_id = f.id" : "";
+    const top = stmt(this.db, `SELECT ft.rowid AS id FROM node_fts ft ${joins} ${where} ORDER BY ft.rank, ft.rowid LIMIT ?`)
+      .all(...params, opts.limit) as { id: number }[];
+    const row = stmt(this.db, `${NODE_SELECT} WHERE n.rowid = ?`);
+    const rows = top.map((t) => row.get(t.id) as NodeRow);
+    if (rows.length < opts.limit) return { rows, total: rows.length };
+    const { c } = stmt(this.db, `SELECT COUNT(*) AS c FROM node_fts ft ${joins} ${where}`).get(...params) as { c: number };
+    return { rows, total: c };
   }
 
   /**
