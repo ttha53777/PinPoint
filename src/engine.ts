@@ -1,5 +1,5 @@
 import path from "node:path";
-import { minimatch } from "minimatch";
+import { Minimatch } from "minimatch";
 import { TypeScriptAnalyzer } from "./analyzers/typescript/index.js";
 import { getMeta, indexDbPath, openDb, setMeta, wipe, type Db } from "./graph/db.js";
 import { CALL_KINDS, Queries, USAGE_KINDS, type NodeRow } from "./graph/queries.js";
@@ -531,11 +531,13 @@ export class Engine {
     if (rules.length > 0) {
       const pairs = this.queries.importPairs();
       for (const rule of rules) {
+        const from = new Minimatch(rule.fromGlob);
+        const to = new Minimatch(rule.toGlob);
         const violations = pairs.filter(
           (p) =>
             p.srcPath !== p.dstPath &&
-            minimatch(p.srcPath, rule.fromGlob) &&
-            minimatch(p.dstPath, rule.toGlob)
+            from.match(p.srcPath) &&
+            to.match(p.dstPath)
         );
         lines.push(`${rule.name}: ${violations.length === 0 ? "OK" : `${violations.length} violation(s)`}`);
         for (const v of violations.slice(0, 20)) {
