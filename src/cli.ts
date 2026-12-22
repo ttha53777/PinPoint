@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Engine } from "./engine.js";
 import { indexDbPath } from "./graph/db.js";
+import { explainStartupError } from "./native.js";
 import { startServer } from "./server.js";
 
 const TOOLS: Record<string, (e: Engine, args: Record<string, string>) => string> = {
@@ -72,7 +73,12 @@ async function main(): Promise<void> {
     return;
   }
 
-  const engine = Engine.open(repoPath);
+  let engine: Engine;
+  try {
+    engine = Engine.open(repoPath);
+  } catch (err) {
+    throw new Error(explainStartupError(err));
+  }
   if (cmd === "index") {
     const summary = rest.includes("--full") ? engine.fullReindex() : engine.refresh();
     process.stdout.write(

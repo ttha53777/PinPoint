@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { Engine } from "./engine.js";
+import { explainStartupError } from "./native.js";
 
 const log = (msg: string) => process.stderr.write(`pinpoint: ${msg}\n`);
 
@@ -19,7 +20,22 @@ function refreshDebounceMs(): number {
 }
 
 export async function startServer(repoPath: string): Promise<void> {
-  const engine = Engine.open(repoPath, { refreshDebounceMs: refreshDebounceMs() });
+  // If the engine can't open (most often: the native SQLite module was built
+  // for another Node.js), keep serving and answer every tool call with the
+  // reason. Exiting instead shows up in clients as a bare "failed to
+  // connect", with the explanation buried in a log.
+  let engine: Engine | undefined;
+  let startupError: string | undefined;
+  try {
+    engine = Engine.open(repoPath, { refreshDebounceMs: refreshDebounceMs() });
+  } catch (err) {
+    startupError = `PinPoint failed to start: ${explainStartupError(err)}`;
+    log(startupError);
+  }
+  const e = (): Engine => {
+    if (!engine) throw new Error(startupError);
+    return engine;
+  };
   const server = new McpServer({ name: "pinpoint", version: "0.1.0" });
 
   const text = (fn: () => string) => {
@@ -51,7 +67,7 @@ export async function startServer(repoPath: string): Promise<void> {
         limit: z.number().optional().describe("default 20, max 100"),
       },
     },
-    async (args) => text(() => engine.searchSymbols(args))
+    async (args) => text(() => e().searchSymbols(args))
   );
 
   server.registerTool(
@@ -64,7 +80,7 @@ export async function startServer(repoPath: string): Promise<void> {
         file: z.string().optional().describe("disambiguate when the name exists in multiple files"),
       },
     },
-    async (args) => text(() => engine.getSymbol(args))
+    async (args) => text(() => e().getSymbol(args))
   );
 
   server.registerTool(
@@ -79,7 +95,7 @@ export async function startServer(repoPath: string): Promise<void> {
         limit: z.number().optional(),
       },
     },
-    async (args) => text(() => engine.whoCalls(args))
+    async (args) => text(() => e().whoCalls(args))
   );
 
   server.registerTool(
@@ -93,7 +109,7 @@ export async function startServer(repoPath: string): Promise<void> {
         limit: z.number().optional().describe("default 50, max 300"),
       },
     },
-    async (args) => text(() => engine.findReferences(args))
+    async (args) => text(() => e().findReferences(args))
   );
 
   server.registerTool(
@@ -108,7 +124,7 @@ export async function startServer(repoPath: string): Promise<void> {
         limit: z.number().optional(),
       },
     },
-    async (args) => text(() => engine.whatCalls(args))
+    async (args) => text(() => e().whatCalls(args))
   );
 
   server.registerTool(
@@ -118,7 +134,7 @@ export async function startServer(repoPath: string): Promise<void> {
         "Skeleton of a file: every symbol (one line each, with signature) plus its imports — ~10x fewer tokens than reading the file. ALWAYS try this before Read when you only need to know what's in a file.",
       inputSchema: { path: z.string().describe("repo-relative or absolute file path") },
     },
-    async (args) => text(() => engine.fileOutline(args))
+    async (args) => text(() => e().fileOutline(args))
   );
 
   server.registerTool(
@@ -131,7 +147,7 @@ export async function startServer(repoPath: string): Promise<void> {
         direction: z.enum(["in", "out", "both"]).optional(),
       },
     },
-    async (args) => text(() => engine.dependencies(args))
+    async (args) => text(() => e().dependencies(args))
   );
 
   server.registerTool(
@@ -141,7 +157,7 @@ export async function startServer(repoPath: string): Promise<void> {
         "One-screen map of a domain/feature area: its routes (with required permissions), service functions, events emitted/handled, DB models touched, and validation schemas. Use FIRST when starting work in an unfamiliar area — replaces reading 5+ files.",
       inputSchema: { domain: z.string().describe("domain name, e.g. 'attendance'") },
     },
-    async (args) => text(() => engine.domainOverview(args))
+    async (args) => text(() => e().domainOverview(args))
   );
 
   server.registerTool(
@@ -151,7 +167,7 @@ export async function startServer(repoPath: string): Promise<void> {
         "For an event action (e.g. 'excuse.approved'): where it's declared, every emitter, and every handler — with file:line. Use to follow side-effect chains across module boundaries.",
       inputSchema: { action: z.string() },
     },
-    async (args) => text(() => engine.traceEvent(args))
+    async (args) => text(() => e().traceEvent(args))
   );
 
   server.registerTool(
@@ -161,7 +177,7 @@ export async function startServer(repoPath: string): Promise<void> {
         "Architecture check: evaluates the repo's configured boundary rules (e.g. 'services must not import other services') over the import graph, plus broken references in the index.",
       inputSchema: {},
     },
-    async () => text(() => engine.checkBoundaries())
+    async () => text(() => e().checkBoundaries())
   );
 
   server.registerTool(
@@ -171,18 +187,20 @@ export async function startServer(repoPath: string): Promise<void> {
         "Index health: file/node/edge counts by kind, dangling edges, low-confidence call ratio, convention extractor match counts, last index time.",
       inputSchema: {},
     },
-    async () => text(() => engine.stats())
+    async () => text(() => e().stats())
   );
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  log(`serving ${engine.repoRoot}`);
+  if (!engine) return;
+  const ready = engine;
+  log(`serving ${ready.repoRoot}`);
 
   // Warm the index after the handshake so the first tool call is fast,
   // without blocking MCP initialization.
   setTimeout(() => {
     try {
-      const s = engine.refresh();
+      const s = ready.refresh();
       log(`index warm (+${s.added} ~${s.changed} -${s.deleted}) in ${s.ms.toFixed(0)}ms`);
     } catch (err) {
       log(`warm index failed: ${String(err)}`);
