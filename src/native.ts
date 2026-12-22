@@ -43,6 +43,22 @@ export function explainStartupError(err: unknown): string {
   return msg;
 }
 
+/**
+ * Opens on first use and keeps the result. A failure is thrown (with the
+ * reason) but not kept, so the next call tries again.
+ */
+export function openOnDemand<T>(open: () => T): () => T {
+  let opened: { value: T } | undefined;
+  return () => {
+    try {
+      opened ??= { value: open() };
+    } catch (err) {
+      throw new Error(`PinPoint failed to start: ${explainStartupError(err)}`);
+    }
+    return opened.value;
+  };
+}
+
 /** Throws (with the explained message) if the SQLite module can't load. */
 export function checkNativeModule(): void {
   try {

@@ -8,7 +8,8 @@ A semantic knowledge-graph MCP server for any codebase. PinPoint indexes a repo 
 - **Nested projects**: a directory with its own `tsconfig.json` (an Expo app, a monorepo package) is analyzed with its own compiler options and aliases, so `~/…` in `mobile/` resolves against `mobile/tsconfig.json`, not the root's.
 - **Repo-only types**: third-party typings in `node_modules` are never loaded (except React's, which flow through every component). The graph only links repo declarations, and skipping the rest halves memory: a 250K LOC Next.js + Expo repo indexes in ~27s within Node's default heap. Method calls on third-party objects (`browser.close()`) are dropped rather than guessed.
 - **Convention layer** (optional): a `pinpoint.config.ts` in the target repo promotes its domain patterns — routes, services, event emits/handlers, DB-model usage, permission gates — to first-class graph nodes and edges, using a closed set of declarative extractors. See `examples/pinpoint.config.figurints.ts`.
-- **Always fresh**: every tool call runs a lazy incremental check (mtime/size fast path → content hash → reindex only changed files → repair cross-file edges). Zero-change check is ~20ms; editing a few files costs <500ms; no daemon, no manual reindexing.
+- **Always fresh**: every tool call runs a lazy incremental check (mtime/size fast path → content hash → reindex only changed files → repair cross-file edges). Zero-change check is ~35ms; editing a few files usually costs <500ms (1–3s for the first edit of a session); no daemon, no manual reindexing.
+- **Never blocks the client**: `serve` indexes in a worker thread. A tool call that can't be answered within 10s (the first index of a large repo) returns progress instead (*"600 of 1707 files done"*). Finished files are kept if the server stops midway.
 
 ## Setup
 
@@ -97,4 +98,4 @@ FIGURINTS=1 npm test        # + integration test against /Users/thalhat/figurint
 npx tsx scripts/measure-tokens.ts   # token-savings measurement
 ```
 
-Architecture: `src/indexer` (scan/diff/incremental orchestration) → `src/analyzers/typescript` (ts-morph extraction) + `src/config` (convention extractors) → `src/graph` (SQLite store/queries) → `src/engine.ts` (tool implementations) → `src/server.ts` (MCP stdio) / `src/cli.ts`. Additional languages can be added by implementing the `Analyzer` interface in `src/types.ts`.
+Architecture: `src/indexer` (scan/diff/incremental orchestration) → `src/analyzers/typescript` (ts-morph extraction) + `src/config` (convention extractors) → `src/graph` (SQLite store/queries) → `src/engine.ts` (tool implementations) → `src/engine-worker.ts` (runs the engine off the main thread) ← `src/engine-client.ts` ← `src/server.ts` (MCP stdio); `src/cli.ts` uses the engine directly. Additional languages can be added by implementing the `Analyzer` interface in `src/types.ts`.

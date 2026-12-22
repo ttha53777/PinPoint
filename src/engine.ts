@@ -17,6 +17,8 @@ export interface EngineOptions {
    * every call; the MCP server turns it on.
    */
   refreshDebounceMs?: number;
+  /** Called during a refresh as files are analyzed. */
+  onProgress?: (done: number, total: number) => void;
 }
 
 /**
@@ -37,7 +39,8 @@ export class Engine {
     private store: Store,
     private analyzer: TypeScriptAnalyzer,
     readonly conventions: LoadedConventions,
-    private refreshDebounceMs: number
+    private refreshDebounceMs: number,
+    onProgress?: (done: number, total: number) => void
   ) {
     this.queries = new Queries(db);
     this.indexer = new Indexer(
@@ -45,7 +48,8 @@ export class Engine {
       store,
       [analyzer],
       { extraFiles: conventions.extraFiles, exclude: conventions.exclude },
-      conventions.augmenter(analyzer)
+      conventions.augmenter(analyzer),
+      onProgress
     );
   }
 
@@ -60,7 +64,7 @@ export class Engine {
     }
     const store = new Store(db);
     const analyzer = new TypeScriptAnalyzer(root);
-    return new Engine(root, db, store, analyzer, conventions, opts.refreshDebounceMs ?? 0);
+    return new Engine(root, db, store, analyzer, conventions, opts.refreshDebounceMs ?? 0, opts.onProgress);
   }
 
   /** Always rescans. Tool methods go through ensureFresh() instead. */

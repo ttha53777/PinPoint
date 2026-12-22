@@ -56,7 +56,8 @@ export class Indexer {
     private store: Store,
     private analyzers: Analyzer[],
     private scanOptions: ScanOptions = {},
-    private augment?: AnalysisAugmenter
+    private augment?: AnalysisAugmenter,
+    private onProgress?: (done: number, total: number) => void
   ) {}
 
   /**
@@ -175,6 +176,7 @@ export class Indexer {
    */
   private analyzeAndWrite(paths: string[], diff: DiffResult): void {
     for (let i = 0; i < paths.length; i += ANALYZE_BATCH) {
+      this.onProgress?.(i, paths.length);
       const batch = paths.slice(i, i + ANALYZE_BATCH);
       for (const a of this.analyzers) a.releaseIfLarge?.();
       const batchResults = new Map<string, FileAnalysis>();
@@ -219,6 +221,7 @@ export class Indexer {
         }
       });
     }
+    this.onProgress?.(paths.length, paths.length);
   }
 
   /**

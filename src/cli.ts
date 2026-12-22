@@ -2,7 +2,7 @@
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { parseCli, UsageError, usage, type ToolArgs } from "./cli-args.js";
-import { Engine } from "./engine.js";
+import type { Engine } from "./engine.js";
 import { indexDbPath } from "./graph/db.js";
 import { initRepo } from "./init.js";
 import { checkNativeModule, explainStartupError } from "./native.js";
@@ -45,8 +45,10 @@ const TOOLS: Record<string, (e: Engine, a: Args) => string> = {
 
 const isDir = (p: string) => existsSync(p) && statSync(p).isDirectory();
 
-function openEngine(repo: string): Engine {
+async function openEngine(repo: string): Promise<Engine> {
   if (!isDir(repo)) throw new UsageError(`not a directory: ${repo}`);
+  // Loaded on demand: it pulls in the TypeScript compiler, which serve only needs in its worker.
+  const { Engine } = await import("./engine.js");
   try {
     return Engine.open(repo);
   } catch (err) {
@@ -89,7 +91,7 @@ async function main(): Promise<void> {
       return;
     }
     case "index": {
-      const engine = openEngine(cli.repo);
+      const engine = await openEngine(cli.repo);
       const summary = cli.full ? engine.fullReindex() : engine.refresh();
       process.stdout.write(
         `indexed ${cli.repo} in ${summary.ms.toFixed(0)}ms ` +
@@ -100,10 +102,10 @@ async function main(): Promise<void> {
       return;
     }
     case "stats":
-      process.stdout.write(openEngine(cli.repo).stats() + "\n");
+      process.stdout.write((await openEngine(cli.repo)).stats() + "\n");
       return;
     case "query":
-      process.stdout.write(TOOLS[cli.tool]!(openEngine(cli.repo), cli.args) + "\n");
+      process.stdout.write(TOOLS[cli.tool]!(await openEngine(cli.repo), cli.args) + "\n");
       return;
   }
 }

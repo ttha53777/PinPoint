@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Engine } from "../src/engine.js";
 import { openDb, setMeta } from "../src/graph/db.js";
 import { Store } from "../src/graph/store.js";
-import * as server from "../src/server.js";
+import { openOnDemand } from "../src/native.js";
 
 let tmp: string;
 let repo: string;
@@ -164,7 +164,7 @@ describe("several servers on one index", () => {
 
   it("retries a failed open on the next call, then keeps the result", () => {
     let calls = 0;
-    const get = server.openOnDemand(() => {
+    const get = openOnDemand(() => {
       if (++calls === 1) throw new Error("database is locked");
       return calls;
     });
