@@ -14,22 +14,25 @@ A semantic knowledge-graph MCP server for any codebase. PinPoint indexes a repo 
 
 ```sh
 npm install && npm run build
+node dist/cli.js init /path/to/repo      # or `pinpoint init` from inside the repo
 ```
 
-Attach to any repo by adding to that repo's `.mcp.json`:
+`init` adds PinPoint to the repo's `.mcp.json` (merging with servers already there) and appends a hint to its CLAUDE.md telling agents to prefer the pinpoint tools over Read/Grep (`--no-claude-md` skips that). It's safe to rerun. The entry it writes looks like:
 
 ```json
 {
   "mcpServers": {
     "pinpoint": {
-      "command": "node",
+      "command": "/absolute/path/to/node",
       "args": ["/Users/thalhat/PinPoint/dist/cli.js", "serve", "."]
     }
   }
 }
 ```
 
-Optionally add to the repo's CLAUDE.md: *"Prefer the pinpoint MCP tools (search_symbols, get_file_outline, who_calls, find_references, get_domain_overview) over Read/Grep for code navigation."*
+`command` is the absolute path of the Node that ran `init`, not bare `node`: the SQLite module is native and only loads under the Node.js version it was built with, so the server must not depend on which `node` comes first on PATH. Run `init` with the same Node you ran `npm install` with.
+
+**Troubleshooting:** if the tools answer *"can't load the SQLite module: it was built for Node.js X"*, either run `npm rebuild better-sqlite3` here with the Node you want to use, or rerun `init` with the Node it was built for. A server that can't start still answers every tool call with the reason, so the agent sees it.
 
 ## Tools
 
@@ -51,11 +54,15 @@ Optionally add to the repo's CLAUDE.md: *"Prefer the pinpoint MCP tools (search_
 ## CLI
 
 ```sh
-pinpoint index <repo> [--full]      # build / force-rebuild the index
-pinpoint query <repo> <tool> k=v…   # run any tool from the shell
-pinpoint stats <repo>
-pinpoint serve <repo>               # MCP server on stdio
+pinpoint init [repo] [--no-claude-md]          # register in .mcp.json (+ CLAUDE.md hint)
+pinpoint index [repo] [--full]                 # build / force-rebuild the index
+pinpoint query [repo] <tool> [value] [k=v…]    # run any tool from the shell
+pinpoint stats [repo]
+pinpoint serve [repo]                          # MCP server on stdio
+pinpoint --help | --version
 ```
+
+`repo` defaults to the current directory. A bare value fills the tool's main parameter, so `pinpoint query get_symbol Engine.refresh` is `name=Engine.refresh`, and `pinpoint query search_symbols attendance record kind=function` searches for both words. Unknown parameters and non-numeric numbers are rejected with the accepted list (exit code 2); `--help` lists each tool's parameters.
 
 `PINPOINT_HOME` moves the index store; `PINPOINT_CONFIG` points at a convention config outside the target repo. `PINPOINT_REFRESH_DEBOUNCE_MS` (default 1000, `0` to disable) lets `serve` reuse an index refresh for tool calls made within that many ms of the last one.
 

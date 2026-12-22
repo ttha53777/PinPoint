@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import { existsSync, statSync } from "node:fs";
+import path from "node:path";
 import { parseCli, UsageError, usage, type ToolArgs } from "./cli-args.js";
 import { Engine } from "./engine.js";
 import { indexDbPath } from "./graph/db.js";
-import { explainStartupError } from "./native.js";
+import { initRepo } from "./init.js";
+import { checkNativeModule, explainStartupError } from "./native.js";
 import { startServer } from "./server.js";
-import { VERSION } from "./version.js";
+import { PACKAGE_ROOT, VERSION } from "./version.js";
 
 type Args = ToolArgs;
 const s = (a: Args, k: string) => a[k] as string;
@@ -72,6 +74,20 @@ async function main(): Promise<void> {
       if (!isDir(cli.repo)) throw new UsageError(`not a directory: ${cli.repo}`);
       await startServer(cli.repo);
       return;
+    case "init": {
+      // Pin .mcp.json to this Node only if the SQLite module loads under it.
+      checkNativeModule();
+      const cliPath = path.join(PACKAGE_ROOT, "dist", "cli.js");
+      if (!existsSync(cliPath)) throw new Error(`${cliPath} not found — run \`npm run build\` in ${PACKAGE_ROOT} first`);
+      const lines = initRepo(cli.repo, {
+        nodePath: process.execPath,
+        cliPath,
+        claudeMd: cli.claudeMd,
+        exampleConfig: path.join(PACKAGE_ROOT, "examples", "pinpoint.config.figurints.ts"),
+      });
+      process.stdout.write(lines.join("\n") + "\n");
+      return;
+    }
     case "index": {
       const engine = openEngine(cli.repo);
       const summary = cli.full ? engine.fullReindex() : engine.refresh();

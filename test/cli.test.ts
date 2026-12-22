@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseCli, TOOL_PARAMS, UsageError, usage } from "../src/cli-args.js";
+import { CLAUDE_MD_HINT, initRepo } from "../src/init.js";
 import { explainStartupError } from "../src/native.js";
 
 const noDirs = () => false;
@@ -17,6 +21,7 @@ describe("parseCli", () => {
     expect(parse("serve")).toEqual({ cmd: "serve", repo: "." });
     expect(parse("stats", "../app")).toEqual({ cmd: "stats", repo: "../app" });
     expect(parse("index", "--full")).toEqual({ cmd: "index", repo: ".", full: true });
+    expect(parse("init", "app", "--no-claude-md")).toEqual({ cmd: "init", repo: "app", claudeMd: false });
   });
 
   it("takes the tool first or after a repo", () => {
@@ -80,6 +85,77 @@ describe("parseCli", () => {
   });
 });
 
+describe("initRepo", () => {
+  let repo: string;
+  const opts = { nodePath: "/opt/node20/bin/node", cliPath: "/opt/pinpoint/dist/cli.js", claudeMd: true };
+  const mcp = () => JSON.parse(readFileSync(path.join(repo, ".mcp.json"), "utf8"));
+  const claudeMd = () => readFileSync(path.join(repo, "CLAUDE.md"), "utf8");
+
+  beforeEach(() => {
+    repo = mkdtempSync(path.join(tmpdir(), "pinpoint-init-"));
+    writeFileSync(path.join(repo, "tsconfig.json"), "{}");
+  });
+  afterEach(() => rmSync(repo, { recursive: true, force: true }));
+
+  it("creates .mcp.json pinned to the given node, and a CLAUDE.md hint", () => {
+    const out = initRepo(repo, opts).join("\n");
+    expect(mcp()).toEqual({
+      mcpServers: { pinpoint: { command: opts.nodePath, args: [opts.cliPath, "serve", "."] } },
+    });
+    expect(claudeMd()).toBe(`${CLAUDE_MD_HINT}\n`);
+    expect(out).toContain(".mcp.json: added pinpoint (node /opt/node20/bin/node)");
+    expect(out).toContain("optional: add a pinpoint.config.ts");
+    expect(out).not.toContain("note: no tsconfig");
+  });
+
+  it("merges with existing servers and keeps the entry's env", () => {
+    writeFileSync(
+      path.join(repo, ".mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          other: { command: "x" },
+          pinpoint: { command: "node", args: ["/old/cli.js", "serve", "."], env: { PINPOINT_CONFIG: "c.ts" } },
+        },
+      })
+    );
+    writeFileSync(path.join(repo, "CLAUDE.md"), "# Repo\nUse tabs.");
+    const out = initRepo(repo, opts).join("\n");
+    expect(mcp().mcpServers).toEqual({
+      other: { command: "x" },
+      pinpoint: { command: opts.nodePath, args: [opts.cliPath, "serve", "."], env: { PINPOINT_CONFIG: "c.ts" } },
+    });
+    expect(out).toContain(".mcp.json: updated pinpoint");
+    expect(claudeMd()).toBe(`# Repo\nUse tabs.\n\n${CLAUDE_MD_HINT}\n`);
+  });
+
+  it("is idempotent", () => {
+    initRepo(repo, opts);
+    const before = [readFileSync(path.join(repo, ".mcp.json"), "utf8"), claudeMd()];
+    const out = initRepo(repo, opts).join("\n");
+    expect([readFileSync(path.join(repo, ".mcp.json"), "utf8"), claudeMd()]).toEqual(before);
+    expect(out).toContain("already configured");
+    expect(out).toContain("CLAUDE.md: already mentions pinpoint");
+  });
+
+  it("can skip CLAUDE.md, and notes a repo that doesn't look like JS/TS", () => {
+    rmSync(path.join(repo, "tsconfig.json"));
+    const out = initRepo(repo, { ...opts, claudeMd: false }).join("\n");
+    expect(existsSync(path.join(repo, "CLAUDE.md"))).toBe(false);
+    expect(out).toContain("note: no tsconfig.json");
+  });
+
+  it("refuses to overwrite an unparseable .mcp.json", () => {
+    writeFileSync(path.join(repo, ".mcp.json"), "{ nope");
+    expect(() => initRepo(repo, opts)).toThrow(/isn't valid JSON/);
+    expect(readFileSync(path.join(repo, ".mcp.json"), "utf8")).toBe("{ nope");
+  });
+
+  it("rejects a path that isn't a directory", () => {
+    mkdirSync(path.join(repo, "sub"));
+    expect(() => initRepo(path.join(repo, "missing"), opts)).toThrow(/not a directory/);
+  });
+});
+
 describe("explainStartupError", () => {
   it("explains a native module built for another Node.js", () => {
     const err = new Error(
@@ -90,6 +166,7 @@ describe("explainStartupError", () => {
     expect(msg).toContain("built for Node.js 20");
     expect(msg).toContain("(Node.js 26)");
     expect(msg).toContain("npm rebuild better-sqlite3");
+    expect(msg).toContain("pinpoint init");
   });
 
   it("passes other errors through", () => {

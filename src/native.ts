@@ -1,3 +1,4 @@
+import Database from "better-sqlite3";
 import { PACKAGE_ROOT } from "./version.js";
 
 /** Node.js major version for each native-module ABI (process.versions.modules). */
@@ -30,7 +31,7 @@ export function explainStartupError(err: unknown): string {
       "Fix either way:",
       `  - rebuild it for this Node: cd ${PACKAGE_ROOT} && npm rebuild better-sqlite3`,
       `  - or run PinPoint with the ${nodeFor(builtFor!)} binary: put its absolute path in .mcp.json's ` +
-        `"command"`,
+        `"command" (running \`pinpoint init\` with that Node does this)`,
     ].join("\n");
   }
   if (/Could not locate the bindings file|better_sqlite3\.node/.test(msg)) {
@@ -42,3 +43,11 @@ export function explainStartupError(err: unknown): string {
   return msg;
 }
 
+/** Throws (with the explained message) if the SQLite module can't load. */
+export function checkNativeModule(): void {
+  try {
+    new Database(":memory:").close();
+  } catch (err) {
+    throw new Error(explainStartupError(err));
+  }
+}
