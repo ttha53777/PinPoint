@@ -304,17 +304,17 @@ export class Queries {
       .all() as { srcPath: string; dstPath: string; line: number | null }[];
   }
 
-  /** Edges of given kinds originating from files whose path contains `pathPart`. */
-  edgesFromFilesLike(
-    pathPart: string,
+  /** Edges of given kinds originating from the file at `path`. */
+  edgesFromFile(
+    path: string,
     kinds: string[]
   ): (EdgeRow & { srcPath: string; srcNode?: NodeRow; dstNode?: NodeRow })[] {
     const placeholders = kinds.map(() => "?").join(",");
     const rows = stmt(this.db,
         `SELECT e.*, f.path AS srcPath FROM edges e JOIN files f ON e.src_file_id = f.id
-         WHERE f.path LIKE ? AND e.kind IN (${placeholders})`
+         WHERE f.path = ? AND e.kind IN (${placeholders})`
       )
-      .all(`%${pathPart}%`, ...kinds) as (EdgeRow & { srcPath: string })[];
+      .all(path, ...kinds) as (EdgeRow & { srcPath: string })[];
     return rows.map((r) => ({
       ...r,
       srcNode: this.byId(r.src),

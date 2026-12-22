@@ -77,3 +77,23 @@ describe("several servers on one index", () => {
     expect(get()).toBe(2);
   });
 });
+
+describe("domain overview", () => {
+  it("attributes edges to the exact file, not paths that contain it", () => {
+    write("tsconfig.json", tsconfig());
+    write(
+      "pinpoint.config.ts",
+      `export default {
+        nodes: [{ type: "file", glob: "lib/*-service.ts", kind: "service", derive: () => ({ name: "pay" }) }],
+        edges: [{ type: "call", callee: "emit", edgeKind: "emits", dst: { argIndex: 0, literal: true, toNodeKind: "event_action" } }],
+      };\n`
+    );
+    const emits = (name: string) =>
+      `declare function emit(n: string): void;\nexport function go() { emit("${name}"); }\n`;
+    write("lib/pay-service.ts", emits("mine"));
+    write("old/lib/pay-service.ts", emits("other"));
+    const out = open().domainOverview({ domain: "pay" });
+    expect(out).toContain("events emitted: mine");
+    expect(out).not.toContain("other");
+  });
+});

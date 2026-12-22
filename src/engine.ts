@@ -435,7 +435,7 @@ export class Engine {
       lines.push("routes:");
       for (const r of routes) {
         const perms = this.queries
-          .edgesFromFilesLike(r.path, ["requires_perm"])
+          .edgesFromFile(r.path, ["requires_perm"])
           .map((e) => (e.meta ? (JSON.parse(e.meta) as { value?: string }).value : undefined))
           .filter(Boolean);
         const permStr = perms.length ? ` (${[...new Set(perms)].join(", ")})` : "";
@@ -457,11 +457,11 @@ export class Engine {
     const models = new Set<string>();
     const validations = new Set<string>();
     for (const p of domainFiles) {
-      for (const e of this.queries.edgesFromFilesLike(p, ["emits"]))
+      for (const e of this.queries.edgesFromFile(p, ["emits"]))
         emits.add(e.dstNode?.name ?? e.dst_key?.split(":")[1] ?? "?");
-      for (const e of this.queries.edgesFromFilesLike(p, ["touches_model"]))
+      for (const e of this.queries.edgesFromFile(p, ["touches_model"]))
         models.add(e.dstNode?.name ?? e.dst_key?.split(":")[1] ?? "?");
-      for (const e of this.queries.edgesFromFilesLike(p, ["validates"])) {
+      for (const e of this.queries.edgesFromFile(p, ["validates"])) {
         if (e.dstNode) validations.add(`${e.dstNode.path}#${e.dstNode.name}`);
         else if (e.dst_key) validations.add(e.dst_key);
       }
