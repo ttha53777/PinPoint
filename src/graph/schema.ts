@@ -6,8 +6,9 @@
  * 3: node_fts rowid = nodes rowid (FTS rows deleted by file through nodes).
  * 4: object-literal and arrow-property methods; aliased re-exports record
  *    the exported name (+ renames).
+ * 5: imports of .tsx files resolve in projects whose tsconfig has no `jsx`.
  */
-export const SCHEMA_VERSION = "4";
+export const SCHEMA_VERSION = "5";
 
 export const DDL = `
 CREATE TABLE IF NOT EXISTS meta (

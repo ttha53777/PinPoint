@@ -36,6 +36,22 @@ beforeEach(() => {
 
 afterEach(() => rmSync(tmp, { recursive: true, force: true }));
 
+describe("tsconfig without jsx", () => {
+  for (const dir of ["", "mobile/"]) {
+    it(`keeps .tsx links when only the importer is re-analyzed (${dir || "root"})`, () => {
+      const page = 'import { Icon } from "./Icon";\nexport function Page() { return <Icon />; }\n';
+      write(`${dir}tsconfig.json`, tsconfig());
+      write(`${dir}src/Icon.tsx`, "export function Icon() { return null; }\n");
+      write(`${dir}src/Page.tsx`, page);
+      open().db.close();
+      const e = open(); // restarted: nothing loaded yet
+      write(`${dir}src/Page.tsx`, `${page}// comment\n`);
+      expect(e.refresh().changed).toBe(1);
+      expect(e.whoCalls({ name: "Icon" })).toContain(`${dir}src/Page.tsx:2`);
+    });
+  }
+});
+
 describe("several servers on one index", () => {
   it("waits for another process that is writing to the new database", async () => {
     const sqlite = createRequire(import.meta.url).resolve("better-sqlite3");

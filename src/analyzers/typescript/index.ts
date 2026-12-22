@@ -105,7 +105,7 @@ function makeProject(tsconfig: string | undefined, addFilesFromTsConfig: boolean
 }
 
 function tsconfigProject(tsconfig: string, addFilesFromTsConfig: boolean): Project {
-  return new Project({
+  const project = new Project({
     tsConfigFilePath: tsconfig,
     skipAddingFilesFromTsConfig: !addFilesFromTsConfig,
     resolutionHost: repoOnlyResolution,
@@ -113,6 +113,13 @@ function tsconfigProject(tsconfig: string, addFilesFromTsConfig: boolean): Proje
     // checker only binds them when JS is allowed.
     compilerOptions: { types: [], allowJs: true },
   });
+  // Without `jsx` (not set, or set by an `extends` that isn't installed),
+  // TypeScript doesn't follow imports into .tsx files: they'd resolve only
+  // when the target happens to be analyzed in the same batch.
+  if (project.compilerOptions.get().jsx === undefined) {
+    project.compilerOptions.set({ jsx: ts.JsxEmit.Preserve });
+  }
+  return project;
 }
 
 /**
