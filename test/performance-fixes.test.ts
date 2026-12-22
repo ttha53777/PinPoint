@@ -1,0 +1,79 @@
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Engine } from "../src/engine.js";
+import { openDb, setMeta } from "../src/graph/db.js";
+import { Store } from "../src/graph/store.js";
+import * as server from "../src/server.js";
+
+let tmp: string;
+let repo: string;
+let dbPath: string;
+
+const write = (rel: string, text: string) => {
+  mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+  writeFileSync(path.join(repo, rel), text);
+};
+
+const tsconfig = (extra: object = {}) =>
+  JSON.stringify({ compilerOptions: { strict: true, moduleResolution: "bundler", module: "esnext", ...extra } });
+
+const open = () => {
+  const e = Engine.open(repo, { dbPath });
+  e.refresh();
+  return e;
+};
+
+beforeEach(() => {
+  tmp = mkdtempSync(path.join(tmpdir(), "pinpoint-perf-"));
+  repo = path.join(tmp, "repo");
+  dbPath = path.join(tmp, "index.db");
+  mkdirSync(repo);
+});
+
+afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+describe("several servers on one index", () => {
+  it("waits for another process that is writing to the new database", async () => {
+    const sqlite = createRequire(import.meta.url).resolve("better-sqlite3");
+    const holder = spawn(process.execPath, [
+      "-e",
+      `const db = new (require(${JSON.stringify(sqlite)}))(${JSON.stringify(dbPath)});
+       db.exec("CREATE TABLE other (x); BEGIN IMMEDIATE");
+       console.log("locked");
+       setTimeout(() => { db.exec("COMMIT"); db.close(); }, 400);`,
+    ]);
+    const exited = new Promise((r) => holder.on("exit", r));
+    await new Promise((r) => holder.stdout.once("data", r));
+    const db = openDb(dbPath, repo);
+    expect(db.pragma("journal_mode", { simple: true })).toBe("wal");
+    db.close();
+    await exited;
+  });
+
+  it("takes the write lock when a transaction starts, before it reads", () => {
+    const a = openDb(dbPath, repo);
+    const b = openDb(dbPath, repo);
+    b.pragma("busy_timeout = 0");
+    new Store(a).transaction(() => {
+      expect(() => setMeta(b, "k", "v")).toThrow(/locked/);
+    });
+    setMeta(b, "k", "v");
+    a.close();
+    b.close();
+  });
+
+  it("retries a failed open on the next call, then keeps the result", () => {
+    let calls = 0;
+    const get = server.openOnDemand(() => {
+      if (++calls === 1) throw new Error("database is locked");
+      return calls;
+    });
+    expect(get).toThrow("PinPoint failed to start: database is locked");
+    expect(get()).toBe(2);
+    expect(get()).toBe(2);
+  });
+});

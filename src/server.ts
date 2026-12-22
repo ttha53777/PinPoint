@@ -20,23 +20,35 @@ function refreshDebounceMs(): number {
   return Number.isFinite(n) && n >= 0 ? n : DEFAULT_REFRESH_DEBOUNCE_MS;
 }
 
+/**
+ * Opens on first use and keeps the result. A failure is thrown (with the
+ * reason) but not kept, so the next call tries again.
+ */
+export function openOnDemand<T>(open: () => T): () => T {
+  let opened: { value: T } | undefined;
+  return () => {
+    try {
+      opened ??= { value: open() };
+    } catch (err) {
+      throw new Error(`PinPoint failed to start: ${explainStartupError(err)}`);
+    }
+    return opened.value;
+  };
+}
+
 export async function startServer(repoPath: string): Promise<void> {
   // If the engine can't open (most often: the native SQLite module was built
-  // for another Node.js), keep serving and answer every tool call with the
-  // reason. Exiting instead shows up in clients as a bare "failed to
-  // connect", with the explanation buried in a log.
-  let engine: Engine | undefined;
-  let startupError: string | undefined;
+  // for another Node.js), keep serving and answer tool calls with the reason,
+  // retrying on each in case it was temporary (a locked database). Exiting
+  // instead shows up in clients as a bare "failed to connect", with the
+  // explanation buried in a log.
+  const e = openOnDemand(() => Engine.open(repoPath, { refreshDebounceMs: refreshDebounceMs() }));
+  let ready: Engine | undefined;
   try {
-    engine = Engine.open(repoPath, { refreshDebounceMs: refreshDebounceMs() });
+    ready = e();
   } catch (err) {
-    startupError = `PinPoint failed to start: ${explainStartupError(err)}`;
-    log(startupError);
+    log((err as Error).message);
   }
-  const e = (): Engine => {
-    if (!engine) throw new Error(startupError);
-    return engine;
-  };
   const server = new McpServer({ name: "pinpoint", version: VERSION });
 
   const text = (fn: () => string) => {
@@ -193,15 +205,15 @@ export async function startServer(repoPath: string): Promise<void> {
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  if (!engine) return;
-  const ready = engine;
-  log(`serving ${ready.repoRoot}`);
+  if (!ready) return;
+  const warm = ready;
+  log(`serving ${warm.repoRoot}`);
 
   // Warm the index after the handshake so the first tool call is fast,
   // without blocking MCP initialization.
   setTimeout(() => {
     try {
-      const s = ready.refresh();
+      const s = warm.refresh();
       log(`index warm (+${s.added} ~${s.changed} -${s.deleted}) in ${s.ms.toFixed(0)}ms`);
     } catch (err) {
       log(`warm index failed: ${String(err)}`);

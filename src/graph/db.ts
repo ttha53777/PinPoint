@@ -42,29 +42,49 @@ export function indexDbPath(repoRoot: string): string {
 export function openDb(dbPath: string, repoRoot: string): Db {
   mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new Database(dbPath);
-  db.pragma("journal_mode = WAL");
+  enableWal(db);
   db.pragma("synchronous = NORMAL");
   db.pragma("foreign_keys = ON");
 
-  const hasMeta = db
-    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='meta'")
-    .get();
-  const version = hasMeta
-    ? (db.prepare("SELECT value FROM meta WHERE key='schema_version'").get() as
-        | { value: string }
-        | undefined)?.value
-    : undefined;
+  // One transaction, so two servers starting together can't both see the old
+  // version and have the second wipe what the first already wrote.
+  db.transaction(() => {
+    const hasMeta = db
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='meta'")
+      .get();
+    const version = hasMeta
+      ? (db.prepare("SELECT value FROM meta WHERE key='schema_version'").get() as
+          | { value: string }
+          | undefined)?.value
+      : undefined;
 
-  if (version !== undefined && version !== SCHEMA_VERSION) {
-    wipe(db);
-  }
-  db.exec(DDL);
-  const setMeta = db.prepare(
-    "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
-  );
-  setMeta.run("schema_version", SCHEMA_VERSION);
-  setMeta.run("repo_root", repoRoot);
+    if (version !== undefined && version !== SCHEMA_VERSION) wipe(db);
+    db.exec(DDL);
+    setMeta(db, "schema_version", SCHEMA_VERSION);
+    setMeta(db, "repo_root", repoRoot);
+  }).immediate();
   return db;
+}
+
+const WAL_TIMEOUT_MS = 5000;
+
+/**
+ * Switching a new database to WAL fails at once with SQLITE_BUSY if another
+ * process has it open: SQLite's busy timeout doesn't cover it. Retry instead,
+ * so several servers can start on the same repo together.
+ */
+function enableWal(db: Db): void {
+  const deadline = performance.now() + WAL_TIMEOUT_MS;
+  for (;;) {
+    try {
+      db.pragma("journal_mode = WAL");
+      return;
+    } catch (err) {
+      const code = (err as { code?: string }).code ?? "";
+      if (!code.startsWith("SQLITE_BUSY") || performance.now() > deadline) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); // synchronous sleep
+    }
+  }
 }
 
 export function getMeta(db: Db, key: string): string | undefined {
@@ -87,12 +107,15 @@ export function deleteMeta(db: Db, key: string): void {
 
 /** Drop all index content (schema migration or forced full rebuild). */
 export function wipe(db: Db): void {
-  db.exec(`
-    DROP TABLE IF EXISTS node_fts;
-    DROP TABLE IF EXISTS edges;
-    DROP TABLE IF EXISTS nodes;
-    DROP TABLE IF EXISTS files;
-    DROP TABLE IF EXISTS meta;
-  `);
-  db.exec(DDL);
+  // Atomic: another server on the same index never sees missing tables.
+  db.transaction(() => {
+    db.exec(`
+      DROP TABLE IF EXISTS node_fts;
+      DROP TABLE IF EXISTS edges;
+      DROP TABLE IF EXISTS nodes;
+      DROP TABLE IF EXISTS files;
+      DROP TABLE IF EXISTS meta;
+    `);
+    db.exec(DDL);
+  }).immediate();
 }

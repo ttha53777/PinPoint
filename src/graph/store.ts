@@ -283,8 +283,13 @@ export class Store {
       .map((r) => r.path);
   }
 
+  /**
+   * Takes the write lock up front. A transaction that starts by reading and
+   * then writes fails at once (no busy timeout) if another server wrote in
+   * between.
+   */
   transaction<T>(fn: () => T): T {
-    return this.db.transaction(fn)();
+    return this.db.transaction(fn).immediate();
   }
 }
 
