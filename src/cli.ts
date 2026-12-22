@@ -1,109 +1,103 @@
 #!/usr/bin/env node
+import { existsSync, statSync } from "node:fs";
+import { parseCli, UsageError, usage, type ToolArgs } from "./cli-args.js";
 import { Engine } from "./engine.js";
 import { indexDbPath } from "./graph/db.js";
 import { explainStartupError } from "./native.js";
 import { startServer } from "./server.js";
+import { VERSION } from "./version.js";
 
-const TOOLS: Record<string, (e: Engine, args: Record<string, string>) => string> = {
+type Args = ToolArgs;
+const s = (a: Args, k: string) => a[k] as string;
+const sOpt = (a: Args, k: string) => a[k] as string | undefined;
+const n = (a: Args, k: string) => a[k] as number | undefined;
+
+const TOOLS: Record<string, (e: Engine, a: Args) => string> = {
   search_symbols: (e, a) =>
     e.searchSymbols({
-      query: req(a, "query"),
-      kind: a.kind,
-      file: a.file,
-      exported_only: a.exported_only === "true",
-      limit: num(a.limit),
+      query: s(a, "query"),
+      kind: sOpt(a, "kind"),
+      file: sOpt(a, "file"),
+      exported_only: a.exported_only as boolean | undefined,
+      limit: n(a, "limit"),
     }),
-  get_symbol: (e, a) => e.getSymbol({ name: req(a, "name"), file: a.file }),
+  get_symbol: (e, a) => e.getSymbol({ name: s(a, "name"), file: sOpt(a, "file") }),
   who_calls: (e, a) =>
-    e.whoCalls({ name: req(a, "name"), file: a.file, depth: num(a.depth), limit: num(a.limit) }),
+    e.whoCalls({ name: s(a, "name"), file: sOpt(a, "file"), depth: n(a, "depth"), limit: n(a, "limit") }),
   what_calls: (e, a) =>
-    e.whatCalls({ name: req(a, "name"), file: a.file, depth: num(a.depth), limit: num(a.limit) }),
-  find_references: (e, a) =>
-    e.findReferences({ name: req(a, "name"), file: a.file, limit: num(a.limit) }),
-  get_file_outline: (e, a) => e.fileOutline({ path: req(a, "path") }),
-  get_dependencies: (e, a) =>
-    e.dependencies({
-      path: req(a, "path"),
-      direction: a.direction as "in" | "out" | "both" | undefined,
-    }),
-  get_domain_overview: (e, a) => e.domainOverview({ domain: req(a, "domain") }),
-  trace_event: (e, a) => e.traceEvent({ action: req(a, "action") }),
+    e.whatCalls({ name: s(a, "name"), file: sOpt(a, "file"), depth: n(a, "depth"), limit: n(a, "limit") }),
+  find_references: (e, a) => e.findReferences({ name: s(a, "name"), file: sOpt(a, "file"), limit: n(a, "limit") }),
+  get_file_outline: (e, a) => e.fileOutline({ path: s(a, "path") }),
+  get_dependencies: (e, a) => {
+    const direction = sOpt(a, "direction");
+    if (direction !== undefined && !["in", "out", "both"].includes(direction)) {
+      throw new UsageError(`direction must be in, out or both, got: ${direction}`);
+    }
+    return e.dependencies({ path: s(a, "path"), direction: direction as "in" | "out" | "both" | undefined });
+  },
+  get_domain_overview: (e, a) => e.domainOverview({ domain: s(a, "domain") }),
+  trace_event: (e, a) => e.traceEvent({ action: s(a, "action") }),
   check_boundaries: (e) => e.checkBoundaries(),
   get_stats: (e) => e.stats(),
 };
 
-function req(args: Record<string, string>, key: string): string {
-  const v = args[key];
-  if (v === undefined) throw new Error(`missing required arg: ${key}=…`);
-  return v;
-}
+const isDir = (p: string) => existsSync(p) && statSync(p).isDirectory();
 
-function num(v: string | undefined): number | undefined {
-  return v === undefined ? undefined : Number(v);
-}
-
-function parseArgs(rest: string[]): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const part of rest) {
-    const eq = part.indexOf("=");
-    if (eq > 0) out[part.slice(0, eq)] = part.slice(eq + 1);
-  }
-  return out;
-}
-
-async function main(): Promise<void> {
-  const [, , cmd, repoPath, ...rest] = process.argv;
-  if (!cmd || !repoPath) {
-    process.stderr.write(
-      [
-        "usage:",
-        "  pinpoint serve <repo>                       start MCP server (stdio)",
-        "  pinpoint index <repo> [--full]              build/refresh the index",
-        "  pinpoint query <repo> <tool> [k=v ...]      run a tool from the shell",
-        `  pinpoint stats <repo>`,
-        "",
-        `tools: ${Object.keys(TOOLS).join(", ")}`,
-      ].join("\n") + "\n"
-    );
-    process.exit(1);
-  }
-
-  if (cmd === "serve") {
-    await startServer(repoPath);
-    return;
-  }
-
-  let engine: Engine;
+function openEngine(repo: string): Engine {
+  if (!isDir(repo)) throw new UsageError(`not a directory: ${repo}`);
   try {
-    engine = Engine.open(repoPath);
+    return Engine.open(repo);
   } catch (err) {
     throw new Error(explainStartupError(err));
   }
-  if (cmd === "index") {
-    const summary = rest.includes("--full") ? engine.fullReindex() : engine.refresh();
-    process.stdout.write(
-      `indexed ${repoPath} in ${summary.ms.toFixed(0)}ms ` +
-        `(+${summary.added} ~${summary.changed} -${summary.deleted}, ` +
-        `${summary.resolvedEdges} edges resolved, ${summary.danglingEdges} dangling)\n` +
-        `db: ${indexDbPath(repoPath)}\n`
-    );
-  } else if (cmd === "stats") {
-    process.stdout.write(engine.stats() + "\n");
-  } else if (cmd === "query") {
-    const [tool, ...kv] = rest;
-    const fn = tool ? TOOLS[tool] : undefined;
-    if (!fn) {
-      process.stderr.write(`unknown tool: ${tool}\ntools: ${Object.keys(TOOLS).join(", ")}\n`);
-      process.exit(1);
+}
+
+async function main(): Promise<void> {
+  const argv = process.argv.slice(2);
+  const cli = parseCli(argv, isDir);
+  switch (cli.cmd) {
+    case "help":
+      // Bare `pinpoint` is a mistake (exit 1, stderr); asking for help isn't.
+      if (argv.length === 0) {
+        process.stderr.write(usage() + "\n");
+        process.exitCode = 1;
+      } else {
+        process.stdout.write(usage() + "\n");
+      }
+      return;
+    case "version":
+      process.stdout.write(`pinpoint ${VERSION}\n`);
+      return;
+    case "serve":
+      if (!isDir(cli.repo)) throw new UsageError(`not a directory: ${cli.repo}`);
+      await startServer(cli.repo);
+      return;
+    case "index": {
+      const engine = openEngine(cli.repo);
+      const summary = cli.full ? engine.fullReindex() : engine.refresh();
+      process.stdout.write(
+        `indexed ${cli.repo} in ${summary.ms.toFixed(0)}ms ` +
+          `(+${summary.added} ~${summary.changed} -${summary.deleted}, ` +
+          `${summary.resolvedEdges} edges resolved, ${summary.danglingEdges} dangling)\n` +
+          `db: ${indexDbPath(cli.repo)}\n`
+      );
+      return;
     }
-    process.stdout.write(fn(engine, parseArgs(kv)) + "\n");
-  } else {
-    process.stderr.write(`unknown command: ${cmd}\n`);
-    process.exit(1);
+    case "stats":
+      process.stdout.write(openEngine(cli.repo).stats() + "\n");
+      return;
+    case "query":
+      process.stdout.write(TOOLS[cli.tool]!(openEngine(cli.repo), cli.args) + "\n");
+      return;
   }
 }
 
 main().catch((err) => {
-  process.stderr.write(`pinpoint: ${err instanceof Error ? err.message : String(err)}\n`);
+  const msg = err instanceof Error ? err.message : String(err);
+  if (err instanceof UsageError) {
+    process.stderr.write(`pinpoint: ${msg}\nrun \`pinpoint --help\` for usage\n`);
+    process.exit(2);
+  }
+  process.stderr.write(`pinpoint: ${msg}\n`);
   process.exit(1);
 });

@@ -3,6 +3,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { Engine } from "./engine.js";
 import { explainStartupError } from "./native.js";
+import { VERSION } from "./version.js";
 
 const log = (msg: string) => process.stderr.write(`pinpoint: ${msg}\n`);
 
@@ -36,7 +37,7 @@ export async function startServer(repoPath: string): Promise<void> {
     if (!engine) throw new Error(startupError);
     return engine;
   };
-  const server = new McpServer({ name: "pinpoint", version: "0.1.0" });
+  const server = new McpServer({ name: "pinpoint", version: VERSION });
 
   const text = (fn: () => string) => {
     try {
