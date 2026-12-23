@@ -51,6 +51,7 @@ Run `init` with the same Node.js version you installed with, because the SQLite 
 - **Repo-only scope.** Apart from React's types, `node_modules` typings aren't loaded, which keeps memory within Node's default heap. The repo above takes about 27s to index from scratch.
 - **Incremental refresh.** Each tool call checks for changes by mtime and size, then by content hash. It reindexes the changed files and repairs the edges that cross into them, with no daemon or manual reindexing.
 - **Non-blocking server.** Indexing runs in a worker thread. If an answer takes longer than 10s, as on a large repo's first index, the call returns progress instead. Finished files are kept if the server stops.
+- **Strict tool contracts.** Arguments are validated against each tool's published JSON Schema before they reach the engine. Bad input and engine failures come back as `isError` results that say what went wrong, and the server keeps serving.
 - **Local storage.** Each repo gets its own SQLite + FTS5 database under `~/.pinpoint/`.
 
 ## Convention config
@@ -100,5 +101,14 @@ pinpoint serve [repo]                          # MCP server on stdio
 npm test                                         # fixture tests
 npx tsx scripts/measure-tokens.ts /path/to/repo  # token comparison; edit its cases to suit the repo
 ```
+
+`test/protocol.test.ts` tests the server end to end: it spawns the real CLI and drives it over stdio with the official MCP SDK client. It covers:
+
+- **Discovery:** the name, parameter types, and required fields of all 11 tools
+- **Invocation:** every tool against a fixture repo, plus concurrent calls
+- **Validation:** missing, mistyped, and out-of-range arguments, and unknown tools
+- **Fault recovery:** an engine that can't open its index returns `isError`, then answers once the cause is fixed
+
+CI runs the suite on Node.js 20, 22, 24, and 26.
 
 `src/indexer` detects changes, `src/analyzers` and `src/config` extract the graph, `src/graph` stores it, and `src/engine.ts` implements the tools. `src/server.ts` exposes them over MCP through a worker thread. To support another language, implement the `Analyzer` interface in `src/types.ts`.
