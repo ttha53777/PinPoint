@@ -14,6 +14,13 @@ const log = (msg: string) => process.stderr.write(`pinpoint: ${msg}\n`);
  */
 const DEFAULT_REFRESH_DEBOUNCE_MS = 1000;
 
+/**
+ * For depth and limit: 0, negatives and fractions are rejected, so the agent
+ * sees its mistake. Values over a tool's max are still lowered to the max.
+ * A new schema per use: a shared one is published as a $ref to its first use.
+ */
+const positiveInt = () => z.number().int().min(1);
+
 function refreshDebounceMs(): number {
   const raw = process.env.PINPOINT_REFRESH_DEBOUNCE_MS;
   const n = raw === undefined ? NaN : Number(raw);
@@ -51,7 +58,7 @@ export async function startServer(repoPath: string): Promise<void> {
           .describe("filter: function|class|interface|type|const|component|enum|route|service|event_action|prisma_model"),
         file: z.string().optional().describe("filter by file path substring or glob"),
         exported_only: z.boolean().optional(),
-        limit: z.number().optional().describe("default 20, max 100"),
+        limit: positiveInt().optional().describe("default 20, max 100"),
       },
     },
     (args) => run("searchSymbols", args)
@@ -78,8 +85,8 @@ export async function startServer(repoPath: string): Promise<void> {
       inputSchema: {
         name: z.string().describe("symbol name, Container.member (e.g. Engine.refresh), or node id"),
         file: z.string().optional(),
-        depth: z.number().optional().describe("traversal depth, default 1, max 4"),
-        limit: z.number().optional(),
+        depth: positiveInt().optional().describe("traversal depth, default 1, max 4"),
+        limit: positiveInt().optional(),
       },
     },
     (args) => run("whoCalls", args)
@@ -93,7 +100,7 @@ export async function startServer(repoPath: string): Promise<void> {
       inputSchema: {
         name: z.string().describe("symbol name, Container.member (e.g. Engine.refresh), or node id"),
         file: z.string().optional().describe("disambiguate when the name exists in multiple files"),
-        limit: z.number().optional().describe("default 50, max 300"),
+        limit: positiveInt().optional().describe("default 50, max 300"),
       },
     },
     (args) => run("findReferences", args)
@@ -107,8 +114,8 @@ export async function startServer(repoPath: string): Promise<void> {
       inputSchema: {
         name: z.string().describe("symbol name, Container.member (e.g. Engine.refresh), or node id"),
         file: z.string().optional(),
-        depth: z.number().optional().describe("traversal depth, default 1, max 4"),
-        limit: z.number().optional(),
+        depth: positiveInt().optional().describe("traversal depth, default 1, max 4"),
+        limit: positiveInt().optional(),
       },
     },
     (args) => run("whatCalls", args)
