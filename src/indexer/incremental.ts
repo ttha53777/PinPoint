@@ -234,10 +234,10 @@ export class Indexer {
   private dependentsOf(changed: ChangedExports, added: string[], done: Set<string>): string[] {
     const out = new Set<string>();
     const seen = new Set<string>();
-    const frontier = Object.entries(changed).map(([file, names]) => ({ file, names: new Set(names) }));
+    const frontier = Object.entries(changed).map(([file, names]) => ({ file, origin: file, names: new Set(names) }));
     while (frontier.length > 0) {
-      const { file, names } = frontier.pop()!;
-      const key = `${file}|${[...names].sort().join(",")}`;
+      const { file, origin, names } = frontier.pop()!;
+      const key = `${origin}|${file}|${[...names].sort().join(",")}`;
       if (seen.has(key)) continue;
       seen.add(key);
       for (const imp of this.store.importersOfFile(file)) {
@@ -248,8 +248,8 @@ export class Indexer {
         if (hits.size === 0) continue;
         // A barrel re-exporting a changed name passes the change on to its
         // importers; its own file-level edge needs nothing.
-        if (imp.kind === "exports_from") frontier.push({ file: imp.path, names: star ? names : hits });
-        else if (!done.has(imp.path) && this.store.needsRelink(imp.path, [...hits])) out.add(imp.path);
+        if (imp.kind === "exports_from") frontier.push({ file: imp.path, origin, names: star ? names : hits });
+        else if (!done.has(imp.path) && this.store.needsRelink(imp.path, [...hits], origin)) out.add(imp.path);
       }
     }
     for (const importer of this.store.unresolvedRelativeImportersOf(added)) {

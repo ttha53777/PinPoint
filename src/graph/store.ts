@@ -239,12 +239,28 @@ export class Store {
     }));
   }
 
+  /** `path` and every file it re-exports from, directly or through others. */
+  reexportSources(path: string): string[] {
+    const query = stmt(this.db,
+      `SELECT e.dst_key AS key FROM edges e JOIN files f ON e.src_file_id = f.id
+       WHERE f.path = ? AND e.kind = 'exports_from' AND e.dst_key LIKE 'file:%'`
+    );
+    const out = new Set([path]);
+    // A Set visits entries added while iterating, so this walks whole chains.
+    for (const p of out) {
+      for (const r of query.all(p) as { key: string }[]) out.add(r.key.slice(5));
+    }
+    return [...out];
+  }
+
   /**
-   * Whether a file's edges for any of `names` may be stale: it has dangling
-   * edges, or no resolved use of a symbol by that name (its imports of the
-   * name resolved nowhere when it was analyzed).
+   * Whether a file's edges for any of `names`, exported by `changed`, may be
+   * stale: it has dangling edges, or no resolved use of that export (its
+   * imports of the name resolved nowhere when it was analyzed). A use only
+   * counts if it lands in `changed` or a file it re-exports from: a same-named
+   * symbol elsewhere says nothing about this one.
    */
-  needsRelink(path: string, names: string[]): boolean {
+  needsRelink(path: string, names: string[], changed: string): boolean {
     const fileId = this.fileId(path);
     if (fileId === undefined) return false;
     const dangling = stmt(this.db,
@@ -252,10 +268,12 @@ export class Store {
     ).get(fileId);
     if (dangling) return true;
     const used = stmt(this.db,
-      `SELECT 1 FROM edges e JOIN nodes n ON e.dst = n.id
-       WHERE e.src_file_id=? AND (n.name=? OR n.container=?) AND e.kind IN ('calls','renders','instantiates','references') LIMIT 1`
+      `SELECT 1 FROM edges e JOIN nodes n ON e.dst = n.id JOIN files f ON n.file_id = f.id
+       WHERE e.src_file_id=? AND COALESCE(n.container, n.name)=? AND f.path IN (SELECT value FROM json_each(?))
+         AND e.kind IN ('calls','renders','instantiates','references') LIMIT 1`
     );
-    return names.some((n) => n.startsWith("* as ") || !used.get(fileId, n, n));
+    const sources = JSON.stringify(this.reexportSources(changed));
+    return names.some((n) => n.startsWith("* as ") || !used.get(fileId, n, sources));
   }
 
   /**
