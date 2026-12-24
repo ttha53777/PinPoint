@@ -27,7 +27,7 @@ export const TOOL_PARAMS: Record<string, ToolParams> = {
   what_calls: { primary: "name", keys: ["name", "file", "depth", "limit"], numbers: ["depth", "limit"] },
   find_references: { primary: "name", keys: ["name", "file", "limit"], numbers: ["limit"] },
   get_file_outline: { primary: "path", keys: ["path"] },
-  get_dependencies: { primary: "path", keys: ["path", "direction"] },
+  get_dependencies: { primary: "path", keys: ["path", "direction", "limit"], numbers: ["limit"] },
   get_domain_overview: { primary: "domain", keys: ["domain"] },
   trace_event: { primary: "action", keys: ["action"] },
   check_boundaries: { keys: [] },

@@ -85,7 +85,7 @@ describe("tool discovery", () => {
     what_calls: { name: "string!", file: "string", depth: "integer", limit: "integer" },
     find_references: { name: "string!", file: "string", limit: "integer" },
     get_file_outline: { path: "string!" },
-    get_dependencies: { path: "string!", direction: "string" },
+    get_dependencies: { path: "string!", direction: "string", limit: "integer" },
     get_domain_overview: { domain: "string!" },
     trace_event: { action: "string!" },
     check_boundaries: {},

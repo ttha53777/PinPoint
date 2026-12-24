@@ -5,7 +5,7 @@ import { getMeta, indexDbPath, openDb, setMeta, wipe, type Db } from "./graph/db
 import { CALL_KINDS, Queries, USAGE_KINDS, type NodeRow } from "./graph/queries.js";
 import { Store } from "./graph/store.js";
 import { Indexer, type RefreshSummary } from "./indexer/incremental.js";
-import { metaOf, nodeLine, truncate } from "./mcp/format.js";
+import { limitHint, metaOf, nodeLine, truncate } from "./mcp/format.js";
 import { loadConventions, type LoadedConventions } from "./config/load.js";
 
 export interface EngineOptions {
@@ -131,10 +131,8 @@ export class Engine {
         args.query
       );
     }
-    const { shown, footer } = truncate(result.rows, limit);
-    const lines = shown.map(nodeLine);
+    const lines = result.rows.map(nodeLine);
     if (result.total > limit) lines.push(`… +${result.total - limit} more (refine query)`);
-    else if (footer) lines.push(footer);
     return lines.join("\n");
   }
 
@@ -259,17 +257,28 @@ export class Engine {
     const n = matches[0]!;
     const depth = clamp(args.depth, 1, 4);
     const limit = clamp(args.limit, 20, 100);
-    const rows = this.queries.callGraph(n.id, direction, depth, limit + 1);
+    const { rows, total } = this.queries.callGraph(n.id, direction, depth, limit);
     const label = direction === "in" ? "callers of" : "callees of";
-    if (rows.length === 0) return `${label} ${n.name}: none`;
-    const { shown, footer } = truncate(rows, limit);
+    if (rows.length === 0) {
+      // "none" alone would read as unused, e.g. for a type or a callback.
+      const { refs } = this.queries.counts(n.id);
+      const other =
+        direction === "in" && refs > 0
+          ? `, but ${refs} other reference${refs === 1 ? "" : "s"} (as a type or value) — see find_references`
+          : "";
+      return `${label} ${n.name}: none${other}`;
+    }
     const lines = [`${label} ${n.name} (depth ${depth}):`];
-    for (const r of shown) {
+    for (const r of rows) {
       const conf = r.confidence === "name" ? "~" : "";
       const via = r.kind === "calls" ? "" : ` [${r.kind}]`;
       lines.push(`${"  ".repeat(r.depth)}${conf}${nodeLine(r.node)}${via}`);
     }
-    if (footer) lines.push(footer);
+    if (total > rows.length) {
+      const atMax =
+        depth > 1 ? "lower depth" : direction === "in" ? "find_references lists up to 300" : "limit is at its max";
+      lines.push(`… +${total - rows.length} more (${limitHint(limit, 100, atMax)})`);
+    }
     return lines.join("\n");
   }
 
@@ -308,7 +317,7 @@ export class Engine {
     for (const kind of USAGE_KINDS) {
       const ofKind = edges.filter((e) => e.kind === kind);
       if (ofKind.length === 0) continue;
-      lines.push(`  ${kind} (${ofKind.length}):`);
+      lines.push(`  ${kind} (${ofKind.length}):${shown >= limit ? " not shown" : ""}`);
       for (const e of ofKind) {
         if (shown >= limit) break;
         shown++;
@@ -322,7 +331,8 @@ export class Engine {
         lines.push(`    ${conf}${where}${who}`);
       }
     }
-    if (edges.length > shown) lines.push(`  … +${edges.length - shown} more (raise limit)`);
+    const hint = limitHint(limit, 300, "limit is at its max");
+    if (edges.length > shown) lines.push(`  … +${edges.length - shown} more (${hint})`);
     if (importers.length) {
       // Grouped by the barrel they came through, so the barrel is named once.
       const groups = new Map<string, string[]>();
@@ -330,10 +340,10 @@ export class Engine {
         const key = i.via ? `via ${i.via}` : "directly";
         groups.set(key, [...(groups.get(key) ?? []), i.path]);
       }
-      let budget = 30;
+      let budget = args.limit === undefined ? 30 : limit;
       const show = (paths: string[]) => {
         if (budget <= 0) return `… ${paths.length} files`;
-        const { shown, footer } = truncate(paths, budget);
+        const { shown, footer } = truncate(paths, budget, hint);
         budget -= shown.length;
         return `${shown.join(" ")}${footer ? ` ${footer}` : ""}`;
       };
@@ -384,11 +394,12 @@ export class Engine {
     return lines.join("\n");
   }
 
-  dependencies(args: { path: string; direction?: "in" | "out" | "both" }): string {
+  dependencies(args: { path: string; direction?: "in" | "out" | "both"; limit?: number }): string {
     this.ensureFresh();
     const rel = this.relPath(args.path);
     if (!this.queries.hasFile(rel)) return this.fileNotIndexed(rel);
     const dir = args.direction ?? "both";
+    const limit = clamp(args.limit, 30, 300);
     const { out, inn } = this.queries.fileDependencies(rel);
     const lines: string[] = [`dependencies of ${rel}:`];
     if (dir !== "in") {
@@ -408,7 +419,7 @@ export class Engine {
     if (dir !== "out") {
       if (inn.length) {
         lines.push("  imported by:");
-        const { shown, footer } = truncate(inn, 30);
+        const { shown, footer } = truncate(inn, limit, limitHint(limit, 300, "limit is at its max"));
         for (const e of shown) lines.push(`    ${e.srcNode?.path ?? "?"}`);
         if (footer) lines.push(`    ${footer}`);
       } else {

@@ -239,14 +239,18 @@ export class Queries {
 
   /**
    * BFS over call-like edges (calls, renders, instantiates).
-   * direction 'in' = callers, 'out' = callees.
+   * direction 'in' = callers, 'out' = callees. Returns the first `limit`
+   * nodes, and `total` for how many there are within `depth`.
    */
   callGraph(
     rootId: string,
     direction: "in" | "out",
     depth: number,
     limit: number
-  ): { node: NodeRow; viaLine: number | null; depth: number; confidence: string; kind: string }[] {
+  ): {
+    rows: { node: NodeRow; viaLine: number | null; depth: number; confidence: string; kind: string }[];
+    total: number;
+  } {
     const results: {
       node: NodeRow;
       viaLine: number | null;
@@ -254,9 +258,10 @@ export class Queries {
       confidence: string;
       kind: string;
     }[] = [];
+    let total = 0;
     const visited = new Set<string>([rootId]);
     let frontier = [rootId];
-    for (let d = 1; d <= depth && frontier.length > 0 && results.length < limit; d++) {
+    for (let d = 1; d <= depth && frontier.length > 0; d++) {
       const next: string[] = [];
       for (const id of frontier) {
         const edges =
@@ -267,15 +272,16 @@ export class Queries {
           visited.add(other);
           const node = this.byId(other);
           if (!node) continue;
-          results.push({ node, viaLine: e.line, depth: d, confidence: e.confidence, kind: e.kind });
+          total++;
+          if (results.length < limit) {
+            results.push({ node, viaLine: e.line, depth: d, confidence: e.confidence, kind: e.kind });
+          }
           next.push(other);
-          if (results.length >= limit) break;
         }
-        if (results.length >= limit) break;
       }
       frontier = next;
     }
-    return results;
+    return { rows: results, total };
   }
 
   /** Import edges for a file (in/out). */

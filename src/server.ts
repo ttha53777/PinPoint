@@ -86,7 +86,7 @@ export async function startServer(repoPath: string): Promise<void> {
         name: z.string().describe("symbol name, Container.member (e.g. Engine.refresh), or node id"),
         file: z.string().optional(),
         depth: positiveInt().optional().describe("traversal depth, default 1, max 4"),
-        limit: positiveInt().optional(),
+        limit: positiveInt().optional().describe("default 20, max 100"),
       },
     },
     (args) => run("whoCalls", args)
@@ -115,7 +115,7 @@ export async function startServer(repoPath: string): Promise<void> {
         name: z.string().describe("symbol name, Container.member (e.g. Engine.refresh), or node id"),
         file: z.string().optional(),
         depth: positiveInt().optional().describe("traversal depth, default 1, max 4"),
-        limit: positiveInt().optional(),
+        limit: positiveInt().optional().describe("default 20, max 100"),
       },
     },
     (args) => run("whatCalls", args)
@@ -139,6 +139,7 @@ export async function startServer(repoPath: string): Promise<void> {
       inputSchema: {
         path: z.string(),
         direction: z.enum(["in", "out", "both"]).optional(),
+        limit: positiveInt().optional().describe("importers to list, default 30, max 300"),
       },
     },
     (args) => run("dependencies", args)

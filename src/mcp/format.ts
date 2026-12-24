@@ -9,7 +9,7 @@ export function nodeLine(n: NodeRow): string {
   return parts.join(" ");
 }
 
-export function truncate<T>(items: T[], limit: number, hint = "raise limit or refine query"): {
+export function truncate<T>(items: T[], limit: number, hint: string): {
   shown: T[];
   footer?: string;
 } {
@@ -18,6 +18,11 @@ export function truncate<T>(items: T[], limit: number, hint = "raise limit or re
     shown: items.slice(0, limit),
     footer: `… +${items.length - limit} more (${hint})`,
   };
+}
+
+/** What to do about a cut-off list: raise limit while that still helps. */
+export function limitHint(limit: number, max: number, atMax: string): string {
+  return limit < max ? `raise limit, max ${max}` : atMax;
 }
 
 export function indent(lines: string[], depth: number): string[] {

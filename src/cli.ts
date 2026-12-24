@@ -35,7 +35,7 @@ const TOOLS: Record<string, (e: Engine, a: Args) => string> = {
     if (direction !== undefined && !["in", "out", "both"].includes(direction)) {
       throw new UsageError(`direction must be in, out or both, got: ${direction}`);
     }
-    return e.dependencies({ path: s(a, "path"), direction: direction as "in" | "out" | "both" | undefined });
+    return e.dependencies({ path: s(a, "path"), direction: direction as "in" | "out" | "both" | undefined, limit: n(a, "limit") });
   },
   get_domain_overview: (e, a) => e.domainOverview({ domain: s(a, "domain") }),
   trace_event: (e, a) => e.traceEvent({ action: s(a, "action") }),
