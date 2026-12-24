@@ -180,7 +180,7 @@ describe("initRepo", () => {
 
     it("registers locally and leaves .mcp.json alone", () => {
       const claude = fakeClaude();
-      expect(initRepo(repo, { ...opts, claude }).join("\n")).toContain("Claude Code: added pinpoint, just for you");
+      expect(initRepo(repo, { ...opts, claude }).join("\n")).toContain("MCP server: added pinpoint, just for you");
       expect(claude.server).toEqual(entry());
       expect(existsSync(path.join(repo, ".mcp.json"))).toBe(false);
       expect(initRepo(repo, { ...opts, claude }).join("\n")).toContain("already configured");
@@ -207,7 +207,7 @@ describe("initRepo", () => {
     it("puts the old entry back when the update fails", () => {
       const old = { command: "/old/node", args: [] };
       const claude = fakeClaude(old, 1);
-      expect(() => initRepo(repo, { ...opts, claude })).toThrow(/couldn't add pinpoint to Claude Code: nope/);
+      expect(() => initRepo(repo, { ...opts, claude })).toThrow(/couldn't add the pinpoint MCP server: nope/);
       expect(claude.server).toEqual(old);
     });
   });

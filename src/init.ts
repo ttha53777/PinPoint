@@ -24,8 +24,8 @@ export interface InitOptions {
 type McpJson = { mcpServers?: Record<string, ServerEntry> } & Record<string, unknown>;
 
 /**
- * Registers PinPoint for a repo and adds a usage hint to CLAUDE.md. Returns
- * lines to print.
+ * Adds PinPoint as an MCP server for a repo, a usage hint to CLAUDE.md. Returns lines to
+ * print.
  *
  * The entry pins `command` to an absolute Node path, which keeps the server
  * on the Node its native SQLite module was built for even when a different
@@ -109,24 +109,24 @@ function registerLocal(repo: string, opts: InitOptions, claude: ClaudeCli, share
   const entry = { ...(previous ?? shared), command: opts.nodePath, args: [opts.cliPath, "serve", repo] };
   const out: string[] = [];
   if (isDeepStrictEqual(previous, entry)) {
-    out.push("Claude Code: pinpoint already configured for you in this repo");
+    out.push("MCP server: pinpoint already configured for you in this repo");
   } else {
     const add = (e: ServerEntry) =>
       claude.run(repo, ["mcp", "add-json", "--scope", "local", "pinpoint", JSON.stringify(e)]);
     // add-json won't overwrite.
     if (previous) {
       const removed = claude.run(repo, ["mcp", "remove", "--scope", "local", "pinpoint"]);
-      if (!removed.ok) throw new Error(`couldn't update pinpoint in Claude Code: ${removed.output}`);
+      if (!removed.ok) throw new Error(`couldn't update the pinpoint MCP server: ${removed.output}`);
     }
     const added = add(entry);
     if (!added.ok) {
       if (previous) add(previous);
       throw new Error(
-        `couldn't add pinpoint to Claude Code: ${added.output}\n` +
+        `couldn't add the pinpoint MCP server: ${added.output}\n` +
           "rerun with --mcp-json to write .mcp.json instead"
       );
     }
-    out.push(`Claude Code: ${previous ? "updated" : "added"} pinpoint, just for you in this repo (node ${opts.nodePath})`);
+    out.push(`MCP server: ${previous ? "updated" : "added"} pinpoint, just for you in this repo (node ${opts.nodePath})`);
   }
   if (shared) {
     out.push("note: .mcp.json has a pinpoint entry too. Yours takes precedence, so that one can be removed");
