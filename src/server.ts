@@ -49,7 +49,7 @@ export async function startServer(repoPath: string): Promise<void> {
     "search_symbols",
     {
       description:
-        "Find function/class/type/component definitions by name or concept. Use this INSTEAD of Grep when looking for where something is defined — it returns only definitions (with file:line and signature), not every mention. Supports FTS syntax (AND, OR, prefix*) over names, signatures, docs, and file paths.",
+        "Find function/class/type/component definitions by name or concept. Use this INSTEAD of Grep when looking for where something is defined — it returns only definitions (with file:line and signature), not every mention. Supports FTS syntax (AND, OR, prefix*) over names (whole, or the words in camelCase and snake_case), signatures, docs, and file paths.",
       inputSchema: {
         query: z.string().describe("search terms, e.g. 'attendance record' or 'recalc*'"),
         kind: z

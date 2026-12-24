@@ -9,6 +9,23 @@ export interface FileRow {
   size: number;
 }
 
+/**
+ * The words in a compound name, so search finds `recordAttendance` by
+ * "attendance": camelCase, acronyms (parseHTTPResponse) and snake_case. Empty
+ * for a one-word name, which the name column already covers.
+ */
+export function nameWords(name: string): string {
+  const words = name
+    .replace(/(\p{Ll}|\d)(\p{Lu})/gu, "$1 $2")
+    .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, "$1 $2")
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+  if (words.length < 2) return words[0] === name ? "" : words.join(" ");
+  // "OAuthClient" splits to O + Auth + Client; people search "oauth" too.
+  const joined = name.match(/(?<!\p{Lu})\p{Lu}{2}[\p{Ll}\d]+/gu) ?? [];
+  return [...words, ...joined].join(" ");
+}
+
 export class Store {
   constructor(readonly db: Db) {}
 
@@ -77,7 +94,7 @@ export class Store {
     );
     const insFts = stmt(this.db,
       // OR REPLACE: an upsert that moved a node here from another file keeps its rowid.
-      "INSERT OR REPLACE INTO node_fts (rowid, node_id, name, signature, doc, path) VALUES (?, ?, ?, ?, ?, ?)"
+      "INSERT OR REPLACE INTO node_fts (rowid, node_id, name, signature, doc, path, words) VALUES (?, ?, ?, ?, ?, ?, ?)"
     );
     const insEdge = stmt(this.db,
       `INSERT INTO edges (src, dst, dst_key, kind, src_file_id, line, confidence, meta)
@@ -100,9 +117,15 @@ export class Store {
         n.doc ?? null,
         n.meta ? JSON.stringify(n.meta) : null
       ) as { rowid: number };
+      if (n.kind === "file") {
+        // A file's name is its path, already a column. Indexing it as a name
+        // too would rank files above the symbols a search is for.
+        insFts.run(rowid, n.id, "", "", nameWords(n.name), n.filePath, "");
+        continue;
+      }
       // FTS name field: include container-qualified form so "Class.method" tokens match.
       const ftsName = n.container ? `${n.container}.${n.name} ${n.name}` : n.name;
-      insFts.run(rowid, n.id, ftsName, n.signature ?? "", n.doc ?? "", n.filePath);
+      insFts.run(rowid, n.id, ftsName, n.signature ?? "", n.doc ?? "", n.filePath, nameWords(n.name));
     }
     for (const e of analysis.edges) {
       insEdge.run(

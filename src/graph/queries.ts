@@ -39,6 +39,12 @@ const NODE_SELECT = `SELECT n.id, n.kind, n.name, f.path AS path, n.container,
   n.start_line, n.end_line, n.exported, n.signature, n.doc, n.meta
   FROM nodes n JOIN files f ON n.file_id = f.id`;
 
+/**
+ * Search ranking: a hit on the whole name beats one on a part of it, and both
+ * beat a mention. Columns: node_id, name, signature, doc, path, words.
+ */
+const SEARCH_RANK = "bm25(0, 10, 1, 1, 1, 5)";
+
 export class Queries {
   constructor(readonly db: Db) {}
 
@@ -65,7 +71,7 @@ export class Queries {
     // shown: a broad query matches most of the index.
     const joins =
       conditions.length > 1 ? "JOIN nodes n ON n.rowid = ft.rowid JOIN files f ON n.file_id = f.id" : "";
-    const top = stmt(this.db, `SELECT ft.rowid AS id FROM node_fts ft ${joins} ${where} ORDER BY ft.rank, ft.rowid LIMIT ?`)
+    const top = stmt(this.db, `SELECT ft.rowid AS id FROM node_fts ft ${joins} ${where} AND ft.rank MATCH '${SEARCH_RANK}' ORDER BY ft.rank, ft.rowid LIMIT ?`)
       .all(...params, opts.limit) as { id: number }[];
     const row = stmt(this.db, `${NODE_SELECT} WHERE n.rowid = ?`);
     const rows = top.map((t) => row.get(t.id) as NodeRow);
