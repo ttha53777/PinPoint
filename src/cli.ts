@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
+import { findClaude } from "./claude-cli.js";
 import { parseCli, UsageError, usage, type ToolArgs } from "./cli-args.js";
 import { IndexProgress } from "./cli-progress.js";
 import type { Engine } from "./engine.js";
@@ -80,7 +81,7 @@ async function main(): Promise<void> {
       await startServer(cli.repo);
       return;
     case "init": {
-      // Pin .mcp.json to this Node only if the SQLite module loads under it.
+      // Pin the server to this Node only if the SQLite module loads under it.
       checkNativeModule();
       const cliPath = path.join(PACKAGE_ROOT, "dist", "cli.js");
       if (!existsSync(cliPath)) throw new Error(`${cliPath} not found — run \`npm run build\` in ${PACKAGE_ROOT} first`);
@@ -88,6 +89,7 @@ async function main(): Promise<void> {
         nodePath: process.execPath,
         cliPath,
         claudeMd: cli.claudeMd,
+        claude: cli.mcpJson ? undefined : findClaude(),
         exampleConfig: path.join(PACKAGE_ROOT, "examples", "pinpoint.config.figurints.ts"),
       });
       process.stdout.write(lines.join("\n") + "\n");

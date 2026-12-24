@@ -41,7 +41,7 @@ export type Cli =
   | { cmd: "version" }
   | { cmd: "serve" | "stats"; repo: string }
   | { cmd: "index"; repo: string; full: boolean }
-  | { cmd: "init"; repo: string; claudeMd: boolean }
+  | { cmd: "init"; repo: string; claudeMd: boolean; mcpJson: boolean }
   | { cmd: "query"; repo: string; tool: string; args: ToolArgs };
 
 /** Bad command line: printed with a pointer to --help, exit code 2. */
@@ -49,7 +49,7 @@ export class UsageError extends Error {}
 
 const FLAGS: Record<string, string[]> = {
   index: ["--full"],
-  init: ["--no-claude-md"],
+  init: ["--no-claude-md", "--mcp-json"],
 };
 
 export function parseCli(argv: string[], isDir: (p: string) => boolean): Cli {
@@ -83,7 +83,7 @@ export function parseCli(argv: string[], isDir: (p: string) => boolean): Cli {
     case "index":
       return { cmd, repo: repoOnly(), full: flags.has("--full") };
     case "init":
-      return { cmd, repo: repoOnly(), claudeMd: !flags.has("--no-claude-md") };
+      return { cmd, repo: repoOnly(), claudeMd: !flags.has("--no-claude-md"), mcpJson: flags.has("--mcp-json") };
     case "query":
       return parseQuery(positionals, isDir);
     default:
@@ -168,7 +168,10 @@ export function usage(): string {
     "usage: pinpoint <command> [repo] [options]      (repo defaults to the current directory)",
     "",
     "commands:",
-    "  init [repo] [--no-claude-md]   add PinPoint to the repo's .mcp.json, and a usage hint to CLAUDE.md",
+    "  init [repo]                    register PinPoint with Claude Code for you in this repo, and add a",
+    "                                 usage hint to CLAUDE.md",
+    "       --mcp-json                write the repo's .mcp.json instead (the default without Claude Code)",
+    "       --no-claude-md            leave CLAUDE.md alone",
     "  serve [repo]                   run the MCP server on stdio",
     "  index [repo] [--full]          build or refresh the index (--full rebuilds from scratch)",
     "  query [repo] <tool> [value] [key=value ...]",

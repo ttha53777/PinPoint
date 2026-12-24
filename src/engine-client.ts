@@ -112,7 +112,7 @@ export class EngineClient {
       reason =
         err.code === "ERR_WORKER_OUT_OF_MEMORY"
           ? "ran out of memory. Files indexed so far are kept, and the next call carries on from there. " +
-            "If it keeps happening, raise the limit: add --max-old-space-size=4096 before the cli.js path in .mcp.json's args"
+            "If it keeps happening, raise the limit: add --max-old-space-size=4096 before the cli.js path in the args of PinPoint's MCP server entry (`claude mcp get pinpoint` shows where it is)"
           : err.message;
     });
     // Always follows "error". The next call starts a new worker.

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseCli, TOOL_PARAMS, UsageError, usage } from "../src/cli-args.js";
+import type { ServerEntry } from "../src/claude-cli.js";
 import { CLAUDE_MD_HINT, initRepo } from "../src/init.js";
 import { explainStartupError } from "../src/native.js";
 
@@ -21,7 +22,8 @@ describe("parseCli", () => {
     expect(parse("serve")).toEqual({ cmd: "serve", repo: "." });
     expect(parse("stats", "../app")).toEqual({ cmd: "stats", repo: "../app" });
     expect(parse("index", "--full")).toEqual({ cmd: "index", repo: ".", full: true });
-    expect(parse("init", "app", "--no-claude-md")).toEqual({ cmd: "init", repo: "app", claudeMd: false });
+    expect(parse("init", "app", "--no-claude-md")).toEqual({ cmd: "init", repo: "app", claudeMd: false, mcpJson: false });
+    expect(parse("init", "--mcp-json")).toEqual({ cmd: "init", repo: ".", claudeMd: true, mcpJson: true });
   });
 
   it("takes the tool first or after a repo", () => {
@@ -108,6 +110,7 @@ describe("initRepo", () => {
     });
     expect(claudeMd()).toBe(`${CLAUDE_MD_HINT}\n`);
     expect(out).toContain(".mcp.json: added pinpoint (node /opt/node20/bin/node)");
+    expect(out).toContain("paths from this machine");
     expect(out).toContain("optional: add a pinpoint.config.ts");
     expect(out).not.toContain("note: no tsconfig");
   });
@@ -152,6 +155,61 @@ describe("initRepo", () => {
     writeFileSync(path.join(repo, ".mcp.json"), "{ nope");
     expect(() => initRepo(repo, opts)).toThrow(/isn't valid JSON/);
     expect(readFileSync(path.join(repo, ".mcp.json"), "utf8")).toBe("{ nope");
+  });
+
+  describe("with Claude Code", () => {
+    /** Stands in for `claude mcp`, including its refusal to overwrite. */
+    const fakeClaude = (server?: ServerEntry, failAdds = 0) => {
+      const calls: string[] = [];
+      const fake = {
+        server,
+        calls,
+        get: () => fake.server,
+        run: (_repo: string, args: string[]) => {
+          calls.push(args[1]!);
+          if (args[1] === "remove") fake.server = undefined;
+          else if (failAdds-- > 0) return { ok: false, output: "nope" };
+          else if (fake.server) return { ok: false, output: "already exists" };
+          else fake.server = JSON.parse(args.at(-1)!);
+          return { ok: true, output: "" };
+        },
+      };
+      return fake;
+    };
+    const entry = () => ({ command: opts.nodePath, args: [opts.cliPath, "serve", repo] });
+
+    it("registers locally and leaves .mcp.json alone", () => {
+      const claude = fakeClaude();
+      expect(initRepo(repo, { ...opts, claude }).join("\n")).toContain("Claude Code: added pinpoint, just for you");
+      expect(claude.server).toEqual(entry());
+      expect(existsSync(path.join(repo, ".mcp.json"))).toBe(false);
+      expect(initRepo(repo, { ...opts, claude }).join("\n")).toContain("already configured");
+      expect(claude.calls).toEqual(["add-json"]);
+    });
+
+    it("updates an existing entry, keeping its env", () => {
+      const env = { PINPOINT_CONFIG: "c.ts" };
+      const claude = fakeClaude({ command: "/old/node", args: [], env });
+      expect(initRepo(repo, { ...opts, claude }).join("\n")).toContain("updated pinpoint");
+      expect(claude.server).toEqual({ ...entry(), env });
+    });
+
+    it("takes the env from a .mcp.json entry, without changing that file", () => {
+      const env = { PINPOINT_CONFIG: "c.ts" };
+      const before = JSON.stringify({ mcpServers: { pinpoint: { command: "x", args: [], env } } });
+      writeFileSync(path.join(repo, ".mcp.json"), before);
+      const claude = fakeClaude();
+      expect(initRepo(repo, { ...opts, claude }).join("\n")).toContain("note: .mcp.json has a pinpoint entry too");
+      expect(claude.server).toEqual({ ...entry(), env });
+      expect(readFileSync(path.join(repo, ".mcp.json"), "utf8")).toBe(before);
+    });
+
+    it("puts the old entry back when the update fails", () => {
+      const old = { command: "/old/node", args: [] };
+      const claude = fakeClaude(old, 1);
+      expect(() => initRepo(repo, { ...opts, claude })).toThrow(/couldn't add pinpoint to Claude Code: nope/);
+      expect(claude.server).toEqual(old);
+    });
   });
 
   it("rejects a path that isn't a directory", () => {

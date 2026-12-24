@@ -30,7 +30,7 @@ export function explainStartupError(err: unknown): string {
         `but PinPoint is running on Node.js ${process.versions.node} (${nodeFor(running!)}) at ${process.execPath}.`,
       "Fix either way:",
       `  - rebuild it for this Node: cd ${PACKAGE_ROOT} && npm rebuild better-sqlite3`,
-      `  - or run PinPoint with the ${nodeFor(builtFor!)} binary: put its absolute path in .mcp.json's ` +
+      `  - or run PinPoint with the ${nodeFor(builtFor!)} binary: put its absolute path in the MCP server entry's ` +
         `"command" (running \`pinpoint init\` with that Node does this)`,
     ].join("\n");
   }

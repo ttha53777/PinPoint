@@ -41,7 +41,9 @@ npm install && npm run build
 node dist/cli.js init /path/to/your/repo
 ```
 
-`init` registers PinPoint in the repo's `.mcp.json` and adds a note to its `CLAUDE.md` telling agents to prefer these tools over Read and Grep (skip that with `--no-claude-md`). It keeps existing entries and is safe to rerun.
+`init` registers PinPoint with Claude Code for you in that repo and adds a note to its `CLAUDE.md` telling agents to prefer these tools over Read and Grep (skip that with `--no-claude-md`). It keeps existing settings and is safe to rerun.
+
+The registration holds paths from your machine, so it's stored in your own Claude Code settings, not in the repo; each teammate runs `init` themselves. For other MCP clients, `--mcp-json` writes the repo's `.mcp.json` instead. That's also the fallback when the `claude` command isn't found.
 
 Run `init` with the same Node.js version you installed with, because the SQLite module is native. If you later see *"can't load the SQLite module"*, run `npm rebuild better-sqlite3` or rerun `init` with the original version.
 
@@ -82,7 +84,7 @@ Extractors are declarative and need no build step. See the [full example](exampl
 `repo` defaults to the current directory. To get a `pinpoint` command, run `npm link` in this repo, or use `node dist/cli.js`.
 
 ```sh
-pinpoint init [repo] [--no-claude-md]          # register with a repo
+pinpoint init [repo] [--no-claude-md] [--mcp-json]  # register with a repo
 pinpoint index [repo] [--full]                 # build or force-rebuild the index
 pinpoint query [repo] <tool> [value] [k=v…]    # run any tool from the shell
 pinpoint stats [repo]                          # index health
