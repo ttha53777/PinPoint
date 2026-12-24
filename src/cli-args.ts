@@ -10,6 +10,7 @@ export interface ToolParams {
   primary?: string;
   /** Every accepted key, primary included. */
   keys: string[];
+  /** Whole numbers of at least 1. */
   numbers?: string[];
   booleans?: string[];
 }
@@ -145,6 +146,8 @@ function parseQuery(positionals: string[], isDir: (p: string) => boolean): Cli {
     if (params.numbers?.includes(k)) {
       const n = Number(v);
       if (v === "" || !Number.isFinite(n)) throw new UsageError(`${k} must be a number, got: ${v}`);
+      // Same rule as the MCP schemas in server.ts.
+      if (!Number.isInteger(n) || n < 1) throw new UsageError(`${k} must be a whole number of at least 1, got: ${v}`);
       args[k] = n;
     } else if (params.booleans?.includes(k)) {
       if (!["true", "false", "1", "0"].includes(v)) throw new UsageError(`${k} must be true or false, got: ${v}`);

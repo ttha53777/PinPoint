@@ -70,6 +70,10 @@ describe("parseCli", () => {
       [["query", "get_symbol", "x", "name=y"], /name given twice/],
       [["query", "check_boundaries", "x"], /takes no arguments/],
       [["query", "who_calls", "x", "depth=two"], /depth must be a number/],
+      [["query", "who_calls", "x", "depth=0"], /depth must be a whole number of at least 1, got: 0/],
+      [["query", "what_calls", "x", "depth=1.5"], /depth must be a whole number/],
+      [["query", "find_references", "x", "limit=-5"], /limit must be a whole number/],
+      [["query", "search_symbols", "x", "limit=0"], /limit must be a whole number/],
       [["query", "search_symbols", "x", "exported_only=yes"], /exported_only must be true or false/],
     ];
     for (const [argv, re] of bad) {
