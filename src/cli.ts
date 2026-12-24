@@ -2,6 +2,7 @@
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { parseCli, UsageError, usage, type ToolArgs } from "./cli-args.js";
+import { IndexProgress } from "./cli-progress.js";
 import type { Engine } from "./engine.js";
 import { indexDbPath } from "./graph/db.js";
 import { initRepo } from "./init.js";
@@ -43,6 +44,8 @@ const TOOLS: Record<string, (e: Engine, a: Args) => string> = {
   get_stats: (e) => e.stats(),
 };
 
+const progress = new IndexProgress(process.stderr);
+
 const isDir = (p: string) => existsSync(p) && statSync(p).isDirectory();
 
 async function openEngine(repo: string): Promise<Engine> {
@@ -50,7 +53,7 @@ async function openEngine(repo: string): Promise<Engine> {
   // Loaded on demand: it pulls in the TypeScript compiler, which serve only needs in its worker.
   const { Engine } = await import("./engine.js");
   try {
-    return Engine.open(repo);
+    return Engine.open(repo, { onProgress: progress.update });
   } catch (err) {
     throw new Error(explainStartupError(err));
   }
@@ -111,6 +114,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
+  progress.clear();
   const msg = err instanceof Error ? err.message : String(err);
   if (err instanceof UsageError) {
     process.stderr.write(`pinpoint: ${msg}\nrun \`pinpoint --help\` for usage\n`);
