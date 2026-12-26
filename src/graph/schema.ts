@@ -9,8 +9,9 @@
  * 5: imports of .tsx files resolve in projects whose tsconfig has no `jsx`.
  * 6: node_fts.words, the parts of camelCase and snake_case names;
  *    files no longer fill node_fts.name.
+ * 7: import() expressions and types, and the exports used through them.
  */
-export const SCHEMA_VERSION = "6";
+export const SCHEMA_VERSION = "7";
 
 export const DDL = `
 CREATE TABLE IF NOT EXISTS meta (

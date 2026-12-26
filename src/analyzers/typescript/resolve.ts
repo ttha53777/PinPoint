@@ -1,6 +1,7 @@
 import path from "node:path";
 import { Node, SyntaxKind, type Symbol as MorphSymbol } from "ts-morph";
 import { isIgnoredPath } from "../../indexer/scan.js";
+import { moduleMemberOf } from "./dynamic.js";
 import { symbolDstKey } from "./ids.js";
 
 /**
@@ -57,10 +58,12 @@ export class SymbolResolver {
     return res;
   }
 
-  private resolveSymbol(sym: MorphSymbol): Resolution {
-    let target = sym;
-    if (sym.isAlias()) {
-      const aliased = sym.getAliasedSymbol();
+  resolveSymbol(sym: MorphSymbol): Resolution {
+    // A name destructured from a module is a use of that module's export.
+    const local = sym.getDeclarations()[0];
+    let target = (local && moduleMemberOf(local)) ?? sym;
+    if (target.isAlias()) {
+      const aliased = target.getAliasedSymbol();
       // An import that resolves nowhere: third-party (we don't load their
       // typings) or broken. Either way, not a repo edge.
       if (!aliased || aliased.getDeclarations().length === 0) return { kind: "external" };

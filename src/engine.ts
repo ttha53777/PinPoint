@@ -2,7 +2,7 @@ import path from "node:path";
 import { Minimatch } from "minimatch";
 import { TypeScriptAnalyzer } from "./analyzers/typescript/index.js";
 import { getMeta, indexDbPath, openDb, setMeta, wipe, type Db } from "./graph/db.js";
-import { CALL_KINDS, Queries, USAGE_KINDS, type NodeRow } from "./graph/queries.js";
+import { CALL_KINDS, Queries, USAGE_KINDS, type EdgeRow, type NodeRow } from "./graph/queries.js";
 import { Store } from "./graph/store.js";
 import { Indexer, type RefreshSummary } from "./indexer/incremental.js";
 import { limitHint, metaOf, nodeLine, truncate } from "./mcp/format.js";
@@ -383,10 +383,10 @@ export class Engine {
     if (fileNode) {
       const imports = this.queries.edgesFrom(fileNode.id, "imports");
       if (imports.length > 0) {
-        const specs = imports.map((e) => {
+        const specs = withoutRepeats(imports, (e) => e.dst_key).map((e) => {
           const names = (e.meta ? (JSON.parse(e.meta) as { names?: string[] }).names : []) ?? [];
           const target = e.dstNode?.path ?? e.dst_key?.replace(/^(file|pkg):/, "") ?? "?";
-          return names.length ? `${target}#${names.join(",")}` : target;
+          return names.length ? `${target}#${names.join(",")}` : `${target}${dynamicMark(e)}`;
         });
         lines.push(`  imports: ${specs.join("  ")}`);
       }
@@ -407,8 +407,8 @@ export class Engine {
       const external = out.filter((e) => e.dst_key?.startsWith("pkg:"));
       if (internal.length) {
         lines.push("  imports:");
-        for (const e of internal)
-          lines.push(`    ${e.dstNode?.path ?? e.dst_key?.slice(5) ?? "?"}`);
+        for (const e of withoutRepeats(internal, (e) => e.dst_key))
+          lines.push(`    ${e.dstNode?.path ?? e.dst_key?.slice(5) ?? "?"}${dynamicMark(e)}`);
       }
       if (external.length) {
         lines.push(
@@ -419,8 +419,8 @@ export class Engine {
     if (dir !== "out") {
       if (inn.length) {
         lines.push("  imported by:");
-        const { shown, footer } = truncate(inn, limit, limitHint(limit, 300, "limit is at its max"));
-        for (const e of shown) lines.push(`    ${e.srcNode?.path ?? "?"}`);
+        const { shown, footer } = truncate(withoutRepeats(inn, (e) => e.src), limit, limitHint(limit, 300, "limit is at its max"));
+        for (const e of shown) lines.push(`    ${e.srcNode?.path ?? "?"}${dynamicMark(e)}`);
         if (footer) lines.push(`    ${footer}`);
       } else {
         lines.push("  imported by: nothing");
@@ -593,6 +593,21 @@ export class Engine {
     }
     return lines.join("\n");
   }
+}
+
+/** "dynamic" for an `import("x")` edge, "type" for `import("x").T`, else undefined. */
+function inlineImport(e: EdgeRow): string | undefined {
+  return e.meta ? (JSON.parse(e.meta) as { inline?: string }).inline : undefined;
+}
+
+function dynamicMark(e: EdgeRow): string {
+  return inlineImport(e) === "dynamic" ? " (dynamic)" : "";
+}
+
+/** Drops an inline import() of a file that also has an import declaration for it. */
+function withoutRepeats<T extends EdgeRow>(edges: T[], key: (e: T) => string | null): T[] {
+  const declared = new Set(edges.filter((e) => !inlineImport(e)).map(key));
+  return edges.filter((e) => !inlineImport(e) || !declared.has(key(e)));
 }
 
 const USED_BY: Record<string, string> = {

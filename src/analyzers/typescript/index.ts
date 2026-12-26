@@ -6,6 +6,7 @@ import { getHeapStatistics } from "node:v8";
 import { Project, ScriptTarget, ts, type ResolutionHostFactory } from "ts-morph";
 import type { Analyzer, FileAnalysis } from "../../types.js";
 import { extractCalls } from "./calls.js";
+import { findDynamicImports } from "./dynamic.js";
 import { fileNodeId } from "./ids.js";
 import { extractImports } from "./imports.js";
 import { extractReferences } from "./refs.js";
@@ -299,10 +300,11 @@ export class TypeScriptAnalyzer implements Analyzer {
     const fid = fileNodeId(rel);
     const { nodes, fnIds, declIds } = extractSymbols(sf, rel);
     const resolver = new SymbolResolver(this.repoRoot, rel, declIds);
+    const dynamic = findDynamicImports(sf);
     const edges = [
-      ...extractImports(sf, rel, this.repoRoot, fid),
+      ...extractImports(sf, rel, this.repoRoot, fid, dynamic),
       ...extractCalls(sf, rel, fnIds, fid, resolver),
-      ...extractReferences(sf, rel, declIds, fid, resolver),
+      ...extractReferences(sf, rel, declIds, fid, resolver, dynamic),
     ];
     return { nodes, edges };
   }

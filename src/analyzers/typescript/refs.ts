@@ -1,6 +1,7 @@
 import { Node, SyntaxKind, type SourceFile } from "ts-morph";
 import type { EdgeRec } from "../../types.js";
-import type { SymbolResolver } from "./resolve.js";
+import { dynamicTarget, isLoaderImport, moduleMemberOf, type DynamicImport } from "./dynamic.js";
+import type { Resolution, SymbolResolver } from "./resolve.js";
 import { startLine } from "./lines.js";
 
 /**
@@ -13,6 +14,9 @@ import { startLine } from "./lines.js";
  *
  * src is the innermost extracted declaration containing the usage (so a type
  * used inside an interface is attributed to that interface), else the file.
+ * Exports used through a dynamic import count too: `m.foo` and `{ foo }` from
+ * the module, `import("./x").T`, and the default export a lazy loader takes.
+ *
  * One edge per (src, target, kind), at its first line: the graph answers
  * "who uses X", and the file:line points at the first use.
  */
@@ -21,7 +25,8 @@ export function extractReferences(
   relPath: string,
   declIds: Map<Node, string>,
   fileId: string,
-  resolver: SymbolResolver
+  resolver: SymbolResolver,
+  dynamic: DynamicImport[] = []
 ): EdgeRec[] {
   const edges: EdgeRec[] = [];
   const seen = new Set<string>();
@@ -29,6 +34,11 @@ export function extractReferences(
   // declarations) can point at a graph node. Checking the name first skips
   // the checker for the vast majority of identifiers (locals, params, props).
   const candidates = topLevelNames(sf);
+  if (dynamic.length > 0) {
+    for (const b of sf.getDescendantsOfKind(SyntaxKind.BindingElement)) {
+      if (moduleMemberOf(b)) candidates.add(b.getName());
+    }
+  }
 
   const enclosing = (node: Node): string => {
     let cur: Node | undefined = node.getParent();
@@ -42,7 +52,10 @@ export function extractReferences(
 
   const add = (nameNode: Node, at: Node, kind: string): void => {
     if (!candidates.has(nameNode.getText()) && kind === "references") return;
-    const res = resolver.resolve(nameNode);
+    addResolved(resolver.resolve(nameNode), at, kind);
+  };
+
+  const addResolved = (res: Resolution, at: Node, kind: string): void => {
     if (res.kind !== "repo") return;
     const src = enclosing(at);
     if (res.dst !== undefined && res.dst === src) return; // self-reference
@@ -75,7 +88,26 @@ export function extractReferences(
       return;
     }
     if (Node.isIdentifier(node) && isPlainReference(node)) add(node, node, "references");
+    else if (dynamic.length > 0 && Node.isPropertyAccessExpression(node) && isPlainReference(node)) {
+      // `m.foo` as a value. Only a module's member can be a top-level symbol;
+      // members of objects and classes have a container (`file#svc.save`).
+      const res = resolver.resolve(node.getNameNode());
+      if (res.kind === "repo" && !res.dstKey.slice(res.dstKey.indexOf("#")).includes(".")) {
+        addResolved(res, node, "references");
+      }
+    }
   });
+
+  for (const imp of dynamic) {
+    if (Node.isImportTypeNode(imp.node)) {
+      let name: Node | undefined = imp.node.getQualifier();
+      while (name && Node.isQualifiedName(name)) name = name.getLeft();
+      if (name) addResolved(resolver.resolve(name), imp.node, "references");
+    } else if (isLoaderImport(imp)) {
+      const def = dynamicTarget(sf, imp)?.getDefaultExportSymbol();
+      if (def) addResolved(resolver.resolveSymbol(def), imp.node, "references");
+    }
+  }
 
   return edges;
 }
