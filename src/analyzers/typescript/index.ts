@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import fg from "fast-glob";
 import path from "node:path";
 import { getHeapStatistics } from "node:v8";
@@ -50,8 +50,15 @@ let resolutionEpoch = 0;
  * targets anyway, and those typings were ~60% of the heap on a 250K LOC
  * Next.js app (stripe, csstype, @types/node, ...): enough to crash on Node's
  * default heap limit.
+ *
+ * A workspace package (`@acme/core` → node_modules/@acme/core, a symlink to
+ * packages/core) is in the repo, though TypeScript calls anything it finds
+ * through node_modules external.
  */
-const repoOnlyResolution: ResolutionHostFactory = (host, getCompilerOptions) => {
+const repoOnlyResolution = (repoRoot: string): ResolutionHostFactory => (host, getCompilerOptions) => {
+  // TypeScript gives a symlinked package's real path. Name its files the way
+  // the rest of the project does, under the root as it was opened.
+  const realRoot = realPath(repoRoot);
   const cache = ts.createModuleResolutionCache(
     host.getCurrentDirectory?.() ?? process.cwd(),
     (f) => (host.useCaseSensitiveFileNames ? f : f.toLowerCase()),
@@ -75,6 +82,8 @@ const repoOnlyResolution: ResolutionHostFactory = (host, getCompilerOptions) => 
         ).resolvedModule;
         if (!r) return undefined;
         if (!r.isExternalLibraryImport && !r.resolvedFileName.includes("/node_modules/")) return r;
+        const inRepo = workspaceFile(r.resolvedFileName, realRoot, repoRoot);
+        if (inRepo) return { ...r, resolvedFileName: inRepo, isExternalLibraryImport: false };
         // Inside an allowed package, its own relative imports resolve too.
         const fromAllowedPackage =
           containingFile.includes("/node_modules/") && name.startsWith(".");
@@ -88,11 +97,26 @@ const repoOnlyResolution: ResolutionHostFactory = (host, getCompilerOptions) => 
   };
 };
 
+function realPath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+}
+
+/** The path under `repoRoot` of a file at `real`, unless it's outside the repo or installed in it. */
+function workspaceFile(real: string, realRoot: string, repoRoot: string): string | undefined {
+  const rel = path.relative(realRoot, real).split(path.sep).join("/");
+  if (rel.startsWith("../") || path.isAbsolute(rel) || /(^|\/)node_modules\//.test(rel)) return undefined;
+  return `${repoRoot.split(path.sep).join("/")}/${rel}`;
+}
+
 /** A project with a tsconfig's options and none of its files. */
-function makeProject(tsconfig: string | undefined): Project {
+function makeProject(repoRoot: string, tsconfig: string | undefined): Project {
   if (tsconfig) {
     try {
-      return tsconfigProject(tsconfig);
+      return tsconfigProject(repoRoot, tsconfig);
     } catch (err) {
       // e.g. `extends: "expo/tsconfig.base"` before npm install. Index with
       // defaults rather than fail the whole refresh.
@@ -110,15 +134,15 @@ function makeProject(tsconfig: string | undefined): Project {
       strict: false,
       types: [],
     },
-    resolutionHost: repoOnlyResolution,
+    resolutionHost: repoOnlyResolution(repoRoot),
   });
 }
 
-function tsconfigProject(tsconfig: string): Project {
+function tsconfigProject(repoRoot: string, tsconfig: string): Project {
   const project = new Project({
     tsConfigFilePath: tsconfig,
     skipAddingFilesFromTsConfig: true,
-    resolutionHost: repoOnlyResolution,
+    resolutionHost: repoOnlyResolution(repoRoot),
     // allowJs: .js/.mjs files are indexed whatever the tsconfig says, and the
     // checker only binds them when JS is allowed.
     compilerOptions: { types: [], allowJs: true },
@@ -193,7 +217,7 @@ export class TypeScriptAnalyzer implements Analyzer {
     if (!this._root) {
       const tsconfig = path.join(this.repoRoot, "tsconfig.json");
       const hasConfig = existsSync(tsconfig);
-      const root = makeProject(hasConfig ? tsconfig : undefined);
+      const root = makeProject(this.repoRoot, hasConfig ? tsconfig : undefined);
       for (const f of hasConfig ? globalFiles(tsconfig) : []) {
         // A sub-project's files belong to it even if the root tsconfig includes them.
         if (!this.subProjectOf(this.rel(f))) root.addSourceFileAtPathIfExists(f);
@@ -241,7 +265,7 @@ export class TypeScriptAnalyzer implements Analyzer {
     const sub = this.subProjectOf(relPath);
     if (!sub) return this.root;
     if (this.active?.sub !== sub) {
-      this.active = { sub, project: makeProject(sub.tsconfig) };
+      this.active = { sub, project: makeProject(this.repoRoot, sub.tsconfig) };
     }
     return this.active.project;
   }

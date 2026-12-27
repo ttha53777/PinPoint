@@ -49,7 +49,7 @@ Run `init` with the same Node.js version you installed with, because the SQLite 
 
 ## How it works
 
-- **Compiler-resolved edges.** ts-morph resolves symbols using each project's own `tsconfig.json`, including path aliases and nested projects in a monorepo. Edges are typed as `imports`, `calls`, `renders`, `instantiates`, or `references`. Any edge matched only by name is marked `~`. `import("./x")` is followed too, including `next/dynamic` and `React.lazy` loaders; a computed path isn't.
+- **Compiler-resolved edges.** ts-morph resolves symbols using each project's own `tsconfig.json`, including path aliases, nested projects in a monorepo, and workspace packages linked through `node_modules` (install dependencies before indexing; a package whose entry point is only its build output isn't followed). Edges are typed as `imports`, `calls`, `renders`, `instantiates`, or `references`. Any edge matched only by name is marked `~`. `import("./x")` is followed too, including `next/dynamic` and `React.lazy` loaders; a computed path isn't.
 - **Repo-only scope.** Apart from React's types, `node_modules` typings aren't loaded, which keeps memory within Node's default heap. The repo above takes about 27s to index from scratch.
 - **Incremental refresh.** Each tool call checks for changes by mtime and size, then by content hash. It reindexes the changed files and repairs the edges that cross into them, with no daemon or manual reindexing.
 - **Non-blocking server.** Indexing runs in a worker thread. If an answer takes longer than 10s, as on a large repo's first index, the call returns progress instead. Finished files are kept if the server stops.

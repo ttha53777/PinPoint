@@ -10,8 +10,9 @@
  * 6: node_fts.words, the parts of camelCase and snake_case names;
  *    files no longer fill node_fts.name.
  * 7: import() expressions and types, and the exports used through them.
+ * 9: imports of workspace packages linked through node_modules resolve.
  */
-export const SCHEMA_VERSION = "7";
+export const SCHEMA_VERSION = "9";
 
 export const DDL = `
 CREATE TABLE IF NOT EXISTS meta (
